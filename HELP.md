@@ -32,6 +32,7 @@ Wireless targets send your prompt into text widgets elsewhere in the workflow �
 These buttons are in the **Enhance** tab of the right panel.  
 **Enhance** — rewrites the current tab's prompt for MOSS-Image. It adds detail to the people and things you named, above all poses, hands and who touches what, and is told not to add new people, objects or background items.  
 **Create Prompt** — turns a few keywords into a complete prompt. It may choose a setting, framing and light where you gave none.  
+**Fill [Brackets]** — write an instruction in square brackets inside your prompt, e.g. "[describe the house in detail]". Each bracket is replaced with matching text; everything outside the brackets stays exactly as it is.  
 **Variations** — 3 alternative takes in different styles. Find it under **Options ▾** on a result, and on saved prompts.
 
 > Tip: results appear in the editor for review — keep one with **Use this**, add it to what you had with **Append**, or reject it with **Discard**, which puts your prompt back exactly as it was.

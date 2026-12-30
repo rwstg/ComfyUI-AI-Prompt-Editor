@@ -133,12 +133,13 @@ Describe the change; the model rewrites the prompt coherently — one instructio
 
 ## Enhance and Create Prompt
 
-Both buttons share one set of instructions written for [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image), based on OpenMOSS's own prompt guidance.
+These buttons share one set of rules written for [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image), based on OpenMOSS's own prompt guidance.
 
 - **Enhance** makes the current tab's prompt more precise. It adds detail to the people and things you named, above all poses, hands and who touches what, and is told never to add new people, objects or background items.
 - **Create Prompt** turns a few keywords into a complete prompt. It may choose a setting, framing and light where you gave none.
+- **Fill [Brackets]** carries out instructions you write inside the prompt, such as `[describe the house in detail]`. Each bracket is replaced with matching text, and everything outside the brackets stays exactly as it is.
 
-You can read and edit both instruction sets under **⚙ AI Setup → Advanced**.
+You can read and edit all of these instructions under **⚙ AI Setup → Advanced**.
 
 ## Collapsible layout
 
@@ -216,6 +217,8 @@ Bugs and feature requests → [open an issue](https://github.com/pixelpainter/co
 - **Removed the web browsers from the Library.** The Civitai, Genur.art and Workflows tabs are gone, along with the server routes that fetched from those sites. Favorites, Snippets and Instruct Edit stay, and saved entries are untouched. **Image to Prompt** and **Video to Prompt** still work on your own files.
 - **Enhance** now uses one instruction set written for MOSS-Image: more detail on what you named, nothing new added, with explicit limb and hand placement between characters. Customised Enhance instructions from earlier versions are no longer used.
 - New **Create Prompt** button builds a full prompt from keywords.
+- New **Fill [Brackets]** button carries out `[instructions]` written inside the prompt.
+- Works behind reverse proxies that rewrite the host, such as vast.ai.
 - Removed Style tuning (styles, Override and the six sliders) and Inverter. **Variations** moved to **Options ▾** on a result.
 
 ### 1.0.21

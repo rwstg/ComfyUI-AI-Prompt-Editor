@@ -1404,16 +1404,7 @@ function _epeApplyAestheticRotation(text, perCategory) {
 // relations in words, no quality-tag padding and no arbitrary word budget.
 // The body rules are ours — MOSS's guide has none — and exist because limb
 // and hand placement between characters is where generations break.
-const _EPE_MOSS_RULES = `HOW TO WRITE FOR MOSS-IMAGE
-- Write in English, as cohesive plain prose that describes the finished picture. Not a request, not a list, no markdown, no JSON, no coordinates, no (word:1.2) weighting.
-- Start with the main subject and what it is doing.
-- State only what is visible. No moods, meanings or story ("a sense of", "evoking", "the scene captures"). Describe only what is there, never what is absent: no sentence says "no", "without" or "nothing else". Never talk about these instructions.
-- Say where things are in words: in front of, behind, to the left of, resting on, at the edge of the frame.
-- Text that should appear in the image stays inside "double quotes" exactly as given: same language, spelling, capitals, punctuation and line breaks. Never add text.
-- Do not add quality words such as masterpiece, stunning, highly detailed or 8k.
-- Stop when the picture is fully described. Never pad.
-
-BODIES, LIMBS AND HANDS
+const _EPE_MOSS_BODY_RULES = `BODIES, LIMBS AND HANDS
 For every person or creature that is visible:
 - Give the body position: standing, sitting, kneeling or lying, which way the torso and head face, where the weight rests.
 - Account for each arm and hand inside the frame. Say left or right hand, exactly what it touches or holds, and how: palm flat, fingers curled around, fingertips resting, thumb on top. An empty hand gets a simple relaxed place.
@@ -1426,6 +1417,17 @@ When two or more characters are together:
 - Say which body is in front where they overlap.
 Every pose must be physically possible: two arms and two legs per person, each hand in one place only, within reach of what it touches. Choose the simplest natural pose that fits the action. Do not describe body parts that the framing cuts off or that something hides.`;
 
+const _EPE_MOSS_RULES = `HOW TO WRITE FOR MOSS-IMAGE
+- Write in English, as cohesive plain prose that describes the finished picture. Not a request, not a list, no markdown, no JSON, no coordinates, no (word:1.2) weighting.
+- Start with the main subject and what it is doing.
+- State only what is visible. No moods, meanings or story ("a sense of", "evoking", "the scene captures"). Describe only what is there, never what is absent: no sentence says "no", "without" or "nothing else". Never talk about these instructions.
+- Say where things are in words: in front of, behind, to the left of, resting on, at the edge of the frame.
+- Text that should appear in the image stays inside "double quotes" exactly as given: same language, spelling, capitals, punctuation and line breaks. Never add text.
+- Do not add quality words such as masterpiece, stunning, highly detailed or 8k.
+- Stop when the picture is fully described. Never pad.
+
+${_EPE_MOSS_BODY_RULES}`;
+
 // ── Ollama AI system ─────────────────────────────────────────────────────────
 const _epeOllama = {
   // Default settings
@@ -1435,7 +1437,7 @@ const _epeOllama = {
     // Stored under new keys, not the old "expandPrompt": a customised copy of
     // the previous instructions in localStorage would otherwise keep
     // overriding these.
-    enhancePrompt: `You improve prompts for the MOSS-Image image model. The user gives you a finished prompt. Return the same picture, described more precisely.
+    enhancePrompt: `You improve prompts for the MOSS-Image image model. The user gives you a finished prompt. Return the same picture, described in richer and more precise detail.
 
 THE MAIN RULE: ADD DETAIL, NEVER ADD THINGS
 Everything in your output must already be in the user's prompt, or be a visible property of something in it.
@@ -1460,7 +1462,10 @@ KEEP EVERYTHING
 - If the prompt names a medium or art style, name it in the first sentence. If it names none, do not mention one: never call the picture a photograph, painting or illustration on your own.
 - Never contradict the prompt. A pose it states is fixed; only make it more exact.
 - If the prompt is a list of tags, turn it into prose that covers every tag. Quality or score tags the user wrote may stay, unchanged, at the start.
-- If the prompt is already detailed, change little: sharpen vague words, and add missing limb and hand placement.
+- Keep the paragraphs in their order.
+
+ALWAYS IMPROVE IT
+However long the prompt already is, never return it unchanged. Go through it one person, creature, object and place at a time, and give each one or two new visible details from the list above. That is enough: do not write more than twice the length of a prompt that is already detailed. Start with what the prompt leaves open: hands and limbs, gaze and expression, materials and surfaces, how clothes fall, where things stand. Rewrite sentences where that makes room for the detail.
 
 ${_EPE_MOSS_RULES}
 
@@ -1489,6 +1494,19 @@ FILL ONLY THE GAPS THAT MATTER
 ${_EPE_MOSS_RULES}
 
 Output only the finished prompt. No preamble, no title, no notes, no quotes around it, no <think> tags.`,
+    fillPrompt: `You write one missing passage of a prompt for the MOSS-Image image model. The user gives you the whole prompt, with the missing passage marked as >>>HERE<<<, and an instruction for it. Write only the text that replaces the mark.
+
+- Carry out the instruction completely, and nothing beyond it.
+- The passage must read naturally in its place. Continue the sentence if the mark sits inside one; otherwise write full sentences.
+- Agree with the rest of the prompt: same names, setting, time, light and style. Do not repeat what it already says and do not rewrite it.
+- Follow any length the instruction gives. Otherwise write one to four sentences.
+- Write in English, as plain prose about what is visible. No moods or meanings ("a sense of", "evoking"), no quality words such as masterpiece or 8k, no lists, no markdown.
+- Text that should appear in the image goes inside "double quotes".
+
+Only when the instruction is about people or creatures, also follow this:
+${_EPE_MOSS_BODY_RULES}
+
+Output only the passage. No preamble, no notes, no mark, no brackets, no quotes around it, no <think> tags.`,
     variationsPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). You will receive an existing prompt. Produce 3 variations that keep the same subject but each commits to a completely different aesthetic tradition.
 
 Each variation should feel like a genuinely different creative vision of the same moment, not a tonal nudge. The subject stays intact; the visual world changes entirely.
@@ -4276,6 +4294,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         const aiExpandBtn = document.createElement("button");
 
         const aiCreateBtn = document.createElement("button");
+        const aiFillBtn = document.createElement("button");
         const aiSettingsBtn = document.createElement("button");
         aiSettingsBtn.textContent = "AI Setup";
         aiSettingsBtn.title = "Configure Ollama URL, model, and system prompts";
@@ -4791,6 +4810,13 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           "Unlike Enhance, this one may choose a setting, framing and light.";
         createPromptBtn.onclick = () => { aiCreateBtn.onclick && aiCreateBtn.onclick(); };
 
+        const fillPromptBtn = document.createElement("button");
+        fillPromptBtn.title =
+          "Write an instruction in square brackets inside your prompt, for example " +
+          "[describe the house in detail]. The AI replaces each bracket with matching text; " +
+          "everything outside the brackets stays exactly as it is.";
+        fillPromptBtn.onclick = () => { aiFillBtn.onclick && aiFillBtn.onclick(); };
+
         const extractImgBtn = document.createElement("button");
         extractImgBtn.textContent = "Extract from Image";
         extractImgBtn.title = "Extract prompt metadata from a ComfyUI-generated PNG";
@@ -4883,8 +4909,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // Final labels (full-name policy, groups carry context)
         enhancePromptBtn.textContent = "Enhance";
         createPromptBtn.textContent  = "Create Prompt";
+        fillPromptBtn.textContent    = "Fill [Brackets]";
         enhancePromptBtn.style.cssText = _actPrimaryCss;
-        [createPromptBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
+        [createPromptBtn, fillPromptBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
           b.style.cssText = _actBtnCss;
           b.onmouseenter = () => { b.style.background = "rgba(109,184,232,0.12)"; b.style.color = "#a8c6de"; };
           b.onmouseleave = () => { b.style.background = "rgba(109,184,232,0.05)"; b.style.color = "#8ba5be"; };
@@ -4894,6 +4921,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         actionPane.appendChild(_actLabel("Transform", false));
         actionPane.appendChild(enhancePromptBtn);
         actionPane.appendChild(createPromptBtn);
+        actionPane.appendChild(fillPromptBtn);
         actionPane.appendChild(_actLabel("From media", true));
         actionPane.appendChild(img2imgRowBtn);
         actionPane.appendChild(vid2promptRowBtn);
@@ -5288,6 +5316,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           const { section: createSection, ta: createTA } = makeCollapsible("Create Prompt (MOSS-Image)", s.createPrompt, _epeOllama._defaults.createPrompt, "createPrompt");
           advBody.appendChild(createSection);
 
+          const { section: fillSection, ta: fillTA } = makeCollapsible("Fill [Brackets] (MOSS-Image)", s.fillPrompt, _epeOllama._defaults.fillPrompt, "fillPrompt");
+          advBody.appendChild(fillSection);
+
           const { section: variSection, ta: variTA } = makeCollapsible("Variations System Prompt", s.variationsPrompt, _epeOllama._defaults.variationsPrompt, "variationsPrompt");
           advBody.appendChild(variSection);
 
@@ -5445,6 +5476,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             if (createTA.value !== _epeOllama._defaults.createPrompt) {
               toSave.createPrompt = createTA.value;
             }
+            if (fillTA.value !== _epeOllama._defaults.fillPrompt) {
+              toSave.fillPrompt = fillTA.value;
+            }
             if (variTA.value !== _epeOllama._defaults.variationsPrompt) {
               toSave.variationsPrompt = variTA.value;
             }
@@ -5461,6 +5495,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           resetBtn.onclick = () => {
             enhanceTA.value = _epeOllama._defaults.enhancePrompt;
             createTA.value = _epeOllama._defaults.createPrompt;
+            fillTA.value = _epeOllama._defaults.fillPrompt;
             variTA.value = _epeOllama._defaults.variationsPrompt;
             img2imgTA.value = _epeOllama._defaults.img2imgPrompt;
             urlInput.value = _epeOllama._defaults.url;
@@ -6009,16 +6044,17 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // the hidden textarea.
         //
         // Per mode: which instructions, how the text is handed over, sampling,
-        // and the wording shown while it runs. Enhance runs cool because it
-        // must not invent; the closing line repeats its main rule because
+        // and the wording shown while it runs. Enhance runs cooler than
+        // Create because it must not invent, but not so cool that it copies an
+        // already detailed prompt word for word; the closing line repeats its main rule because
         // small local models weight the end of the input most. num_predict is
         // a ceiling, not a target.
         const _AI_MODES = {
           expand: {
             promptKey: "enhancePrompt",
             wrap: (t) => "Prompt to improve:\n\n" + t +
-              "\n\nReturn only the improved prompt. Keep everything named above, including any style, light and quoted text. Describe only the people, things and place named above, more precisely.",
-            options: { temperature: 0.4, top_p: 0.9, repeat_penalty: 1.05, num_predict: 2048 },
+              "\n\nReturn only the improved prompt. Keep everything named above, including any style, light and quoted text. Describe only the people, things and place named above, but give each of them new visible detail. Do not return the prompt unchanged.",
+            options: { temperature: 0.6, top_p: 0.92, repeat_penalty: 1.05, num_predict: 2048 },
             busy: "Enhancing", placeholder: "Enhancing prompt…", resultLabel: "✨ Enhanced Prompt",
           },
           create: {
@@ -6027,6 +6063,16 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             options: { temperature: 0.8, top_p: 0.92, repeat_penalty: 1.05, num_predict: 2048 },
             busy: "Creating prompt", placeholder: "Creating prompt…", resultLabel: "✨ Created Prompt",
           },
+          // One request per bracket, and the answer is spliced in here, so the
+          // text outside the brackets cannot change whatever the model does.
+          fill: {
+            promptKey: "fillPrompt",
+            wrap: (t, note, inSentence) => "Prompt:\n\n" + t + "\n\nInstruction for the passage at >>>HERE<<<:\n\n" + note +
+              (inSentence ? "\n\nThe mark sits inside a sentence. Continue that sentence with a phrase that starts in lower case, not with a new sentence." : "") +
+              "\n\nReturn only the passage.",
+            options: { temperature: 0.7, top_p: 0.92, repeat_penalty: 1.05, num_predict: 1024 },
+            busy: "Filling brackets", placeholder: "Filling brackets…", resultLabel: "✨ Filled Prompt",
+          },
           variations: {
             promptKey: "variationsPrompt",
             wrap: (t) => t,
@@ -6034,6 +6080,26 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             options: { temperature: 0.875, top_p: 0.88, top_k: 70, min_p: 0.03, repeat_penalty: 1.075, num_predict: 2048 },
             busy: "Generating variations", placeholder: "Generating variations…",
           },
+        };
+        // The next [instruction] at or after `from`. A bracket needs a letter in
+        // it, so number lists such as [10, 20] are left alone, as is \[.
+        const _nextBracket = (text, from) => {
+          const re = /(?<!\\)\[([^\[\]]*\p{L}[^\[\]]*)\]/gu;
+          re.lastIndex = from;
+          return re.exec(text);
+        };
+        // Small models often repeat the words around the gap they were asked to
+        // fill. Drop whatever the passage shares with the text on either side.
+        const _trimOverlap = (part, before, after) => {
+          const b = before.trimEnd().toLowerCase(), a = after.trimStart().toLowerCase();
+          const MIN = 6;   // shorter matches are chance, e.g. "a " or "the"
+          for (let n = Math.min(b.length, part.length); n >= MIN; n--) {
+            if (b.endsWith(part.slice(0, n).toLowerCase())) { part = part.slice(n).trimStart(); break; }
+          }
+          for (let n = Math.min(a.length, part.length); n >= MIN; n--) {
+            if (a.startsWith(part.slice(-n).toLowerCase())) { part = part.slice(0, -n).trimEnd(); break; }
+          }
+          return part;
         };
         const runAiAction = async (mode, opts) => {
           const _mode = _AI_MODES[mode];
@@ -6056,6 +6122,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           const promptText = _srcText !== null ? _srcText : textEl.value.trim();
           if (!promptText) {
             showAiError("Please enter some text first: a prompt to enhance, or a few keywords for Create Prompt.");
+            return;
+          }
+          if (mode === "fill" && !_nextBracket(promptText, 0)) {
+            showAiError("No [instructions] found. Write one in square brackets where the text should go, for example [describe the house in detail].");
             return;
           }
 
@@ -6173,7 +6243,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             const systemPrompt = _epeApplyAestheticRotation(
               settings[_mode.promptKey] || _epeOllama._defaults[_mode.promptKey], 4);
             let tokenCount = 0;
-            const raw = await _epeOllama.generate(systemPrompt, _mode.wrap(promptText), {
+            // `show` turns the text streamed so far into what the editor displays.
+            const _ask = (userText, show, extra) => _epeOllama.generate(systemPrompt, userText, {
               signal: _runCtrl.signal,
               options: { ..._mode.options },
               onRetry: () => {
@@ -6185,15 +6256,47 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 tokenCount++;
                 // Stream directly into textEl. Read-only flag set by _reviewEnter
                 // means user can't edit during stream, but cursor/scroll still work.
-                textEl.value = partial;
-                updateTokenBadge(partial);
-                textEl.scrollTop = textEl.scrollHeight;
+                textEl.value = show(partial);
+                updateTokenBadge(textEl.value);
+                if (mode !== "fill") textEl.scrollTop = textEl.scrollHeight;
                 reviewLabel.textContent = `${_mode.busy}… ${tokenCount} tokens`;
-              }
+              },
+              ...extra,
             });
+            let raw;
+            if (mode === "fill") {
+              let text = promptText, from = 0, m;
+              while ((m = _nextBracket(text, from))) {
+                const before = text.slice(0, m.index);
+                const after = text.slice(m.index + m[0].length);
+                // Later brackets are hidden from the model, or it answers those too.
+                const strip = (t) => {
+                  let out = "", p = 0, b;
+                  while ((b = _nextBracket(t, p))) { out += t.slice(p, b.index); p = b.index + b[0].length; }
+                  return out + t.slice(p);
+                };
+                textEl.value = text;
+                // Stay loaded between brackets; only the last request unloads.
+                const more = !!_nextBracket(after, 0);
+                let part = _epeOllama.cleanResponse(await _ask(
+                  _mode.wrap(before + ">>>HERE<<<" + strip(after), m[1].trim(),
+                    /[\p{L}\p{N},;][ \t]*$/u.test(before)),
+                  (p) => before + p + after,
+                  more ? { keep_alive: "5m" } : {})).trim();
+                part = _trimOverlap(part, before, after);
+                if (!part) throw new Error("The model returned nothing for [" + m[1].trim() + "].");
+                if (/^[.,;:!?]/.test(after)) part = part.replace(/[.,;:]+$/, "");
+                text = before + part + after;
+                from = before.length + part.length;
+              }
+              raw = text;
+            } else {
+              raw = await _ask(_mode.wrap(promptText), (p) => p);
+            }
             
             if (mode !== "variations") {
-              const cleaned = _epeOllama.cleanResponse(raw);
+              // Already cleaned part by part; cleaning the user's own text could alter it.
+              const cleaned = mode === "fill" ? raw : _epeOllama.cleanResponse(raw);
               if (!cleaned) {
                 // Restore original prompt and exit review before surfacing the error.
                 const orig = _originalPrompt;
@@ -6207,6 +6310,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 showAiError("The model returned an empty response. Try a different model or adjust the system prompt.");
               } else {
                 showExpandResult(cleaned, _mode.resultLabel);
+                // Otherwise a copied prompt looks like a button that did nothing.
+                if (cleaned.trim() === promptText) {
+                  _toast("The model returned your prompt unchanged. Try again, or pick another model in AI Setup.");
+                }
               }
             } else {
               const variations = _epeOllama.parseVariations(raw);
@@ -6275,6 +6382,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("expand"); return; }
           if (!await _checkOllamaOrWarn()) return;
           runAiAction("expand");
+        };
+        aiFillBtn.onclick = async () => {
+          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("fill"); return; }
+          if (!await _checkOllamaOrWarn()) return;
+          runAiAction("fill");
         };
         aiCreateBtn.onclick = async () => {
           if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("create"); return; }
@@ -12594,6 +12706,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               'These buttons are in the <b>Enhance</b> tab of the right panel.<br>' +
               '<b>Enhance</b> — rewrites the current tab\'s prompt for MOSS-Image. It adds detail to the people and things you named, above all poses, hands and who touches what, and is told not to add new people, objects or background items.<br>' +
               '<b>Create Prompt</b> — turns a few keywords into a complete prompt. It may choose a setting, framing and light where you gave none.<br>' +
+              '<b>Fill [Brackets]</b> — write an instruction in square brackets inside your prompt, e.g. "[describe the house in detail]". Each bracket is replaced with matching text; everything outside the brackets stays exactly as it is.<br>' +
               '<b>Variations</b> — 3 alternative takes in different styles. Find it under <b>Options ▾</b> on a result, and on saved prompts.' +
               '</div>' +
               '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +

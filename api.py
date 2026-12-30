@@ -1117,10 +1117,15 @@ def _epe_same_origin(request) -> bool:
         return True
 
     # Sec-Fetch-Site is set by the browser and cannot be forged by page script.
-    # Present and "cross-site" is decisive; the other values are all fine.
+    # "cross-site" and "same-origin" are both decisive. "same-origin" has to be
+    # trusted before the Origin/Host comparison below: a reverse proxy (vast.ai,
+    # for one) rewrites Host, so that comparison refuses the page's own calls.
+    # "same-site" is not enough — another port on this host is same-site.
     sfs = (headers.get("Sec-Fetch-Site") or "").lower()
     if sfs == "cross-site":
         return False
+    if sfs == "same-origin":
+        return True
 
     origin = headers.get("Origin")
     if not origin:
@@ -1148,7 +1153,7 @@ def _epe_same_origin(request) -> bool:
     # here — the only thing a hostname-only compare did was drop the PORT,
     # letting any other local web app (localhost:3000 et al.) reach these
     # routes: Sec-Fetch-Site is "same-site" between ports, not "cross-site".
-    # Proxy setups belong in EPE_ALLOWED_ORIGINS.
+    # A proxy whose browser sends no Sec-Fetch-Site belongs in EPE_ALLOWED_ORIGINS.
     return False
 
 
