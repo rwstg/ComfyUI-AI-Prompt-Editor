@@ -4697,7 +4697,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           });
         };
 
-        // L2 layout — actions live in a left rail grouped by
+        // L2 layout — actions live in the right panel's Enhance tab, grouped by
         // intent (Transform / From media). The old horizontal toolbar row is
         // retired; hidden file inputs stay parked on it (never displayed).
         toolbar.style.display = "none";
@@ -4705,44 +4705,43 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         toolbar.appendChild(img2imgFileInput);
         toolbar.appendChild(vid2promptFileInput);
 
-        const actionRail = document.createElement("div");
-        actionRail.style.cssText =
-          "width:118px;flex-shrink:0;display:flex;flex-direction:column;gap:6px;" +
-          "padding:10px 8px;background:rgba(109,184,232,0.04);" +
-          "border-right:1px solid rgba(109,184,232,0.14);overflow-y:auto;";
-        const _railLabel = (t, topPad) => {
+        const actionPane = document.createElement("div");
+        actionPane.style.cssText =
+          "display:flex;flex-direction:column;gap:6px;" +
+          "width:100%;max-width:380px;box-sizing:border-box;padding:8px;";
+        const _actLabel = (t, topPad) => {
           const s = document.createElement("div");
           s.textContent = t;
           s.style.cssText = "font-size:10px;color:#6d849a;padding:" + (topPad ? "8px" : "0") + " 2px 0;user-select:none;";
           return s;
         };
-        const _railBtnCss =
+        const _actBtnCss =
           "display:block;width:100%;box-sizing:border-box;background:rgba(109,184,232,0.05);" +
           "border:1px solid rgba(109,184,232,0.15);border-radius:6px;color:#8ba5be;" +
           "padding:6px 4px;text-align:center;font-size:11px;line-height:1.35;cursor:pointer;" +
           "white-space:normal;transition:background .12s,color .12s,border-color .12s;";
-        const _railPrimaryCss =
-          _railBtnCss.replace("rgba(109,184,232,0.05)", "rgba(109,184,232,0.22)")
+        const _actPrimaryCss =
+          _actBtnCss.replace("rgba(109,184,232,0.05)", "rgba(109,184,232,0.22)")
                      .replace("rgba(109,184,232,0.15)", "rgba(140,200,240,0.65)")
                      .replace("color:#8ba5be", "color:#c2e2f8;font-weight:500");
-        // Relabel for the rail (full-name policy, groups carry context)
+        // Final labels (full-name policy, groups carry context)
         enhancePromptBtn.textContent = "Enhance";
         createPromptBtn.textContent  = "Create Prompt";
-        enhancePromptBtn.style.cssText = _railPrimaryCss;
+        enhancePromptBtn.style.cssText = _actPrimaryCss;
         [createPromptBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
-          b.style.cssText = _railBtnCss;
+          b.style.cssText = _actBtnCss;
           b.onmouseenter = () => { b.style.background = "rgba(109,184,232,0.12)"; b.style.color = "#a8c6de"; };
           b.onmouseleave = () => { b.style.background = "rgba(109,184,232,0.05)"; b.style.color = "#8ba5be"; };
         });
         enhancePromptBtn.onmouseenter = () => { enhancePromptBtn.style.background = "rgba(109,184,232,0.3)"; };
         enhancePromptBtn.onmouseleave = () => { enhancePromptBtn.style.background = "rgba(109,184,232,0.22)"; };
-        actionRail.appendChild(_railLabel("Transform", false));
-        actionRail.appendChild(enhancePromptBtn);
-        actionRail.appendChild(createPromptBtn);
-        actionRail.appendChild(_railLabel("From media", true));
-        actionRail.appendChild(img2imgRowBtn);
-        actionRail.appendChild(vid2promptRowBtn);
-        actionRail.appendChild(extractImgBtn);
+        actionPane.appendChild(_actLabel("Transform", false));
+        actionPane.appendChild(enhancePromptBtn);
+        actionPane.appendChild(createPromptBtn);
+        actionPane.appendChild(_actLabel("From media", true));
+        actionPane.appendChild(img2imgRowBtn);
+        actionPane.appendChild(vid2promptRowBtn);
+        actionPane.appendChild(extractImgBtn);
         
         // --- AI Results Floating Panel ---
         // Injected into floatingWin as an overlay; not part of leftPane layout.
@@ -5849,7 +5848,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // opts.sourceText: the caller has its own prompt text and is asking
         // for it to be used — the variations cards' "Options ▾" chain, and the
         // library cards' Enhance / Variations shortcuts. Those are legitimate
-        // mid-review re-runs; what the guard below exists to stop is the rail
+        // mid-review re-runs; what the guard below exists to stop is the Enhance tab
         // and toolbar buttons silently re-sending whatever happens to be in
         // the hidden textarea.
         //
@@ -8028,11 +8027,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // runs during the initial _setRpTab, which happens before the divider is
         // built — a `let` read before its declaration throws (temporal dead zone).
         let _libCollapsed = false;
-        // Same reasoning for the other two collapsible edges. Both are built far
-        // below (the rail divider near the action rail, the tuning divider at the
-        // end of layout assembly) but _epePersistUi is defined above them and runs
-        // on the first _setRpTab, so these must exist by then.
-        let _railCollapsed = false, _railW = 0;
+        // Same reasoning for the other collapsible edge: the tuning divider is
+        // built at the end of layout assembly, but _epePersistUi is defined above
+        // it and runs on the first _setRpTab, so this must exist by then.
         let _tuneH = 0;
 
         // Marks whether the active review came from Instruct Edit. Committing an
@@ -8318,7 +8315,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // every match, so deleting the corrupted card deleted a real one
           // with it. Worse, mapping over the RAW array read `.id` off a
           // `null` — legal JSON — and threw straight out of a function that
-          // _setRpTab("favorites") calls at build time with no try/catch, so
+          // _setRpTab can call at build time with no try/catch, so
           // the node stopped constructing entirely.
           //
           // Filter first, window second, and carry the indices.
@@ -8329,7 +8326,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             const _over = _libIdx.length - LIB_MAX_COUNT;
             if (!_epeStoreOverflowWarned) {
               // See _ieSeqLoad: latch only on delivery. THIS is the call that
-              // throws — _setRpTab("favorites") runs at build time and reaches
+              // throws — _setRpTab can run at build time and reaches
               // here through _renderRpBody, long before `const _toast` is
               // initialised. Left unlatched, the next open of the pane (an
               // event handler, where _toast exists) delivers it.
@@ -8466,6 +8463,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         rpTabRow2.style.cssText = "display:flex;";
 
         [
+          ["enhance",   "Enhance",   "Improve or create a prompt, or get one from an image or video", rpTabRow1],
           ["favorites", "Favorites", "Saved prompts \u2014 click a card to load into editor", rpTabRow1],
           ["snippets",  "Snippets",  "Reusable fragments \u2014 click a card to insert at cursor", rpTabRow1],
           ["instruct",  "Instruct Edit", "Your prompt's direction \u2014 live thread and saved sequences", rpTabRow2]
@@ -8725,7 +8723,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // would be confusing. Discard first, then insert into restored text.
           if (_reviewMode) _autoDiscardReview("Snippet insert — result discarded");
           // Same as _useItem, and worse: this splices out [selectionStart,
-          // selectionEnd). The selection survives the click on the rail, so a
+          // selectionEnd). The selection survives the click on the button, so a
           // user who had a paragraph selected lost it — silently, and with
           // nothing on the undo stack to get it back.
           if (textEl._epePushUndo) textEl._epePushUndo();
@@ -9050,7 +9048,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // the name and its `styleOpen` key date from when style tuning shared
         // it, kept so saved workflows still restore.
         let _styleOpen     = true;
-        let _rpActive      = "favorites";
+        let _rpActive      = "enhance";
 
         // Persist lightweight UI state (panel tab, style section open/closed).
         const _epePersistUi = () => {
@@ -9085,10 +9083,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 });
               }
             } catch (_e) {}
-            // Same rule for the rail and the tuning block: only record a size
-            // while the panel is open, or a collapsed session would persist 0
-            // and reopen to nothing.
-            const _rw = _railCollapsed ? undefined : (_railW || undefined);
+            // Same rule for the tuning block: only record a size while it is
+            // open, or a collapsed session would persist 0 and reopen to nothing.
             const _th = !_styleOpen ? undefined : (_tuneH || undefined);
             // Object.assign MERGES onto _prev — a workflow saved by a NEWER
             // build carries keys this build does not know, and rebuilding
@@ -9100,8 +9096,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               styleOpen: _styleOpen,
               libraryWidth: _w || _prev.libraryWidth || undefined,
               libraryCollapsed: _libCollapsed || undefined,
-              railWidth: _rw || _prev.railWidth || undefined,
-              railCollapsed: _railCollapsed || undefined,
+              // Marks a layout saved since the left rail became the Enhance
+              // tab; _epeUiRestore reads it.
+              enhanceTab: true,
               tuneHeight: _th || _prev.tuneHeight || undefined,
             });
           } catch (_e) {}
@@ -9110,7 +9107,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         const _setRpTab = (id, opts) => {
           // This used to discard an active review, on the reasoning that
           // switching library tabs "implicitly abandons the result". It does
-          // not: this is the right-hand rail, and it cannot reach the result at
+          // not: this is the right-hand panel, and it cannot reach the result at
           // all — the review strips, the prompt box and the variations cards
           // are all in the editor. Moving from Favorites to Snippets is neither
           // Use this nor Discard, so it no longer ends the review.
@@ -9160,6 +9157,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           try { if (rpList && rpList._openTA && rpList._openTA._epeReleaseOutside) rpList._openTA._epeReleaseOutside(); } catch (_e) {}
           try { if (rpList) rpList._openTA = null; } catch (_e) {}
           rpBody.innerHTML="";
+          if(_rpActive==="enhance"){
+            rpBody.appendChild(actionPane);
+            return;
+          }
           if(_rpActive==="instruct"){
             rpBody.appendChild(rpInstructPanel);
             _ieShowPane(_iePane);
@@ -9469,7 +9470,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // ── Assemble right panel ─────────────────────────────────────────
         rightPanel.appendChild(rpTabs);
         rightPanel.appendChild(rpBody);
-        _setRpTab("favorites");
+        _setRpTab("enhance");
 
         // Wire Save Snippet toolbar button (declared above in toolbar)
         saveSnippetBtn.onclick = () => {
@@ -9503,14 +9504,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             const w = _libCollapsed ? 0 : (parseInt(rightPanel.style.width, 10) || LIB_DEFAULT_W);
             const root = _epeRootEl();
             if (root) root._epeLibW = w;
-          } catch (_e) {}
-        };
-        // Same signal for the Transform rail, so the node's minimum width can
-        // drop when the rail is collapsed instead of always reserving room.
-        const _publishRailW = (w) => {
-          try {
-            const root = _epeRootEl();
-            if (root) root._epeRailW = Math.max(0, w | 0);
           } catch (_e) {}
         };
         // Ask the node to widen if a just-expanded column left it under its
@@ -9615,8 +9608,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // Deliberately NOT measured from content. The Library's scrollWidth is
         // whatever its image results happen to be, which is enormous and has
         // nothing to do with a sensible column width — measuring it made the
-        // panel balloon every time something reopened it. The rail and the
-        // tuning block do measure, because their content has a real intrinsic
+        // panel balloon every time something reopened it. The tuning
+        // block does measure, because its content has a real intrinsic
         // size; this one has a designed width instead.
         const _libOpenW = () => {
           const props = (_epeOwnerNode && _epeOwnerNode.properties) || {};
@@ -9647,7 +9640,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           }
           rightPanel.style.overflow = "hidden";
           libHandle.textContent = _libCollapsed ? "‹" : "›";
-          libHandle.title = _libCollapsed ? "Show the Library panel" : "Collapse the Library panel";
+          libHandle.title = _libCollapsed ? "Show the side panel (Enhance, Favorites, Snippets, Instruct Edit)" : "Collapse the side panel";
           _publishLibW();
           // Mid-drag this runs on every pointermove; persisting there would write
           // node.properties dozens of times a second and mark the graph dirty on
@@ -9662,7 +9655,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _libSetCollapsed(!_libCollapsed);
         });
         libGrip.appendChild(libHandle);
-        libHandle.title = "Collapse the Library panel";
+        libHandle.title = "Collapse the side panel";
 
         bodyWrap.appendChild(libGrip);
         bodyWrap.appendChild(rightPanel);
@@ -9735,7 +9728,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             if (!ui) return;
             // Everything below runs silent: restoring saved layout must not
             // write epe_ui back and dirty a workflow the user only opened.
-            if (ui.tab && rpTabEls[ui.tab]) _setRpTab(ui.tab, {silent:true});
+            // A layout saved while the actions still had their own left column
+            // names a tab from before Enhance existed. Open on Enhance once, so
+            // the buttons that used to be always visible are not simply gone.
+            const _tab = ui.enhanceTab ? ui.tab : "enhance";
+            if (_tab && Object.hasOwn(rpTabEls, _tab)) _setRpTab(_tab, {silent:true});
             // Targets block: restore its height first, then its open state, so
             // reopening lands on the height this node was saved at.
             if (typeof ui.tuneHeight === "number" && ui.tuneHeight > 40 && ui.tuneHeight <= 1200) {
@@ -9748,10 +9745,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               rightPanel.style.width = ui.libraryWidth + "px";
             }
             if (ui.libraryCollapsed) _libSetCollapsed(true, undefined, true);
-            if (typeof ui.railWidth === "number" && ui.railWidth >= 40 && ui.railWidth <= 400) {
-              _railApply(ui.railWidth, true);
-            }
-            if (ui.railCollapsed) _railApply(0, true);
             _publishLibW();   // so the node's min width is right from the first frame
           };
         }
@@ -11315,7 +11308,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // ever runs after layout is fully assembled, and the try/catch
                 // covers the impossible case where it does not.
                 try { _tuneEndDrag(); } catch (_e) {}
-                try { _railEndDrag(); } catch (_e) {}
                 // The node's own resize grip (window listeners) and the help
                 // window's resize and header drags (document listeners). All
                 // three close over this scope, so a drag left open holds the
@@ -12118,105 +12110,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           try { if (_styleOpen) _tuneApply(_tuneH || _tuneOpenH(), true); } catch (_e) {}
         });
 
-        // Action rail joins the body row, left of the workspace.
-        bodyWrap.insertBefore(actionRail, leftPane);
-
-        // ── Draggable divider — resize / collapse the Transform rail ────────
-        // Same contract as the Library divider and the tuning divider: drag runs
-        // smoothly to 0 with no snap, width 0 IS collapsed, and the tab reopens
-        // at a width that shows the whole rail rather than the last drag size.
-        const RAIL_DEFAULT_W = 118, RAIL_MAX_W = 260;
-        const _railNatural = () => {
-          const _w = actionRail.style.width, _d = actionRail.style.display;
-          actionRail.style.display = "flex";
-          actionRail.style.width = "auto";
-          const n = actionRail.scrollWidth;
-          actionRail.style.width = _w; actionRail.style.display = _d;
-          return n || RAIL_DEFAULT_W;
-        };
-        let _railDragging = false, _railStartX = 0, _railStartW = RAIL_DEFAULT_W;
-        const railGrip = document.createElement("div");
-        railGrip.title = "Drag to resize — click the tab to collapse";
-        railGrip.style.cssText =
-          "flex-shrink:0;width:5px;cursor:ew-resize;background:#1c2431;position:relative;" +
-          "align-self:stretch;transition:background .12s;";
-        railGrip.onmouseenter = () => { if (!_railDragging) railGrip.style.background = "#3a4a60"; };
-        railGrip.onmouseleave = () => { if (!_railDragging) railGrip.style.background = "#1c2431"; };
-
-        const railHandle = document.createElement("div");
-        railHandle.textContent = "‹";
-        railHandle.style.cssText =
-          "position:absolute;top:50%;left:-7px;transform:translateY(-50%);" +
-          "width:16px;height:46px;border-radius:4px;background:#1b2430;border:1px solid #2b3a4e;" +
-          "display:flex;align-items:center;justify-content:center;cursor:pointer;color:#7a8a9c;" +
-          "font-size:12px;line-height:1;z-index:3;transition:color .12s,background .12s,border-color .12s;";
-        railHandle.onmouseenter = () => {
-          railHandle.style.background = "#26333f"; railHandle.style.color = "#c2e2f8";
-          railHandle.style.borderColor = "#4e5c6e";
-        };
-        railHandle.onmouseleave = () => {
-          railHandle.style.background = "#1b2430"; railHandle.style.color = "#7a8a9c";
-          railHandle.style.borderColor = "#2b3a4e";
-        };
-        railGrip.appendChild(railHandle);
-
-        const _railApply = (w, silent) => {
-          const open = w > 0;
-          _railCollapsed = !open;
-          actionRail.style.display = open ? "flex" : "none";
-          if (open) { actionRail.style.width = w + "px"; _railW = w; }
-          railHandle.textContent = open ? "‹" : "›";
-          railHandle.title = open ? "Collapse the Transform column" : "Show the Transform column";
-          _publishRailW(open ? w : 0);
-          if (!_railDragging) { if (!silent) _epePersistUi(); if (open) _epeGrowToMin(); }
-        };
-        const _railOpenW = () =>
-          Math.min(RAIL_MAX_W, Math.max(RAIL_DEFAULT_W, _railNatural()));
-
-        const _railOnMove = (e) => {
-          if (!_railDragging) return;
-          const w = _railStartW + (e.clientX - _railStartX);   // drag right → wider
-          _railApply(Math.max(0, Math.min(RAIL_MAX_W, w)));
-          e.preventDefault();
-        };
-        const _railOnUp = (e) => {
-          if (!_railDragging) return;
-          _railDragging = false;
-          railGrip.style.background = "#1c2431";
-          window.removeEventListener("pointermove", _railOnMove, true);
-          window.removeEventListener("pointerup", _railOnUp, true);
-          window.removeEventListener("pointercancel", _railOnUp, true);
-          try { railGrip.releasePointerCapture(e && e.pointerId); } catch (_e) {}
-          _epePersistUi();
-        };
-        const _railEndDrag = () => { try { _railOnUp({}); } catch (_e) {} };
-        railGrip.addEventListener("pointerdown", (e) => {
-          if (e.target === railHandle) return;
-          _railDragging = true;
-          _railStartX = e.clientX;
-          _railStartW = _railCollapsed ? 0 : actionRail.getBoundingClientRect().width;
-          railGrip.style.background = "#4e5c6e";
-          try { railGrip.setPointerCapture(e.pointerId); } catch (_e) {}
-          window.addEventListener("pointermove", _railOnMove, true);
-          window.addEventListener("pointerup", _railOnUp, true);
-          window.addEventListener("pointercancel", _railOnUp, true);
-          e.preventDefault(); e.stopPropagation();
-        });
-        railGrip.addEventListener("mousedown", (e) => e.stopPropagation());
-        railGrip.addEventListener("dblclick", (e) => {
-          _railApply(_railOpenW());
-          e.preventDefault(); e.stopPropagation();
-        });
-        railHandle.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); });
-        railHandle.addEventListener("mousedown",   (e) => { e.stopPropagation(); });
-        railHandle.addEventListener("dblclick",    (e) => { e.preventDefault(); e.stopPropagation(); });
-        railHandle.addEventListener("click", (e) => {
-          e.preventDefault(); e.stopPropagation();
-          _railApply(_railCollapsed ? _railOpenW() : 0);
-        });
-        bodyWrap.insertBefore(railGrip, leftPane);
-        _publishRailW(RAIL_DEFAULT_W);   // rail starts expanded; seed the signal
-
         // AI Setup becomes a gear in the title bar.
         aiSettingsBtn.textContent = "⚙ AI Setup";
         aiSettingsBtn.title = "AI Setup — Ollama URL, model, and system prompts";
@@ -12746,8 +12639,8 @@ app.registerExtension({
 
       const _node = this;
       const _epeFullW = 980;
-      // Floor = the editor's own minimum plus whichever side columns are open.
-      // Collapse both and the node can get down to _EPE_EDITOR_MIN_W.
+      // Floor = the editor's own minimum plus the side panel while it is open.
+      // Collapse it and the node can get down to _EPE_EDITOR_MIN_W.
       //
       // A floor that moves used to snap the node: reopening a column raised the
       // minimum above the node's current width, and the next unrelated drag
@@ -12758,8 +12651,7 @@ app.registerExtension({
       const _EPE_EDITOR_MIN_W = 320;
       const _epeMinW = () => {
         const lw = (epeEl && typeof epeEl._epeLibW  === "number") ? epeEl._epeLibW  : 0;
-        const rw = (epeEl && typeof epeEl._epeRailW === "number") ? epeEl._epeRailW : 0;
-        return _EPE_EDITOR_MIN_W + lw + rw;
+        return _EPE_EDITOR_MIN_W + lw;
       };
       const _epeFullH = 640;
       const _titleH = LiteGraph.NODE_TITLE_HEIGHT ?? 30;
