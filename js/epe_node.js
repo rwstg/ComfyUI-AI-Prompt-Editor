@@ -1315,7 +1315,7 @@ function _epeApplyAestheticRotation(text, perCategory) {
 const _EPE_MOSS_RULES = `HOW TO WRITE FOR MOSS-IMAGE
 - Write in English, as cohesive plain prose that describes the finished picture. Not a request, not a list, no markdown, no JSON, no coordinates, no (word:1.2) weighting.
 - Start with the main subject and what it is doing.
-- State only what is visible. No moods, meanings or story ("a sense of", "evoking", "the scene captures").
+- State only what is visible. No moods, meanings or story ("a sense of", "evoking", "the scene captures"). Describe only what is there, never what is absent: no sentence says "no", "without" or "nothing else". Never talk about these instructions.
 - Say where things are in words: in front of, behind, to the left of, resting on, at the edge of the frame.
 - Text that should appear in the image stays inside "double quotes" exactly as given: same language, spelling, capitals, punctuation and line breaks. Never add text.
 - Do not add quality words such as masterpiece, stunning, highly detailed or 8k.
@@ -1328,7 +1328,7 @@ For every person or creature that is visible:
 - Account for each leg inside the frame: bent, straight, crossed, where the feet are.
 - Give the direction of the gaze and the expression.
 When two or more characters are together:
-- Refer to each one by the same clear name every time ("the woman in red", "the older man"), so no limb is ever ambiguous. Avoid "he", "she" or "they" where it could mean either.
+- Refer to each one by the same clear name every time, built from what the prompt says about them, so no limb is ever ambiguous. Avoid "he", "she" or "they" where it could mean either.
 - Say who is on the left and who is on the right of the image, how close they are, and which way each one faces.
 - For every contact, name whose hand or limb touches which part of whom, and from which side.
 - Say which body is in front where they overlap.
@@ -1357,7 +1357,7 @@ You may add, for people, creatures, objects and places the prompt already names:
 You must not add:
 - people, animals, objects, props, furniture, plants, buildings, vehicles, garments, jewellery or accessories the prompt does not name
 - background items, or a setting when the prompt gives none
-- weather, particles, smoke, light sources or visual effects the prompt does not name
+- weather, sun, particles, smoke, light sources or visual effects the prompt does not name
 - an art style, medium, camera, lens or colour grade the prompt does not name
 - nationality, ethnicity or age the prompt does not state
 If the background is named only in general ("a kitchen"), describe its surfaces and light briefly and do not list items in it. If something is missing, leave it out; do not fill the gap.
@@ -1365,6 +1365,7 @@ If the background is named only in general ("a kitchen"), describe its surfaces 
 KEEP EVERYTHING
 - Every subject, number, name, action, pose, colour, style and camera term in the prompt survives with its meaning unchanged. Keep nouns, proper names and @artist names as written.
 - Keep exclusions the user wrote.
+- If the prompt names a medium or art style, name it in the first sentence. If it names none, do not mention one: never call the picture a photograph, painting or illustration on your own.
 - Never contradict the prompt. A pose it states is fixed; only make it more exact.
 - If the prompt is a list of tags, turn it into prose that covers every tag. Quality or score tags the user wrote may stay, unchanged, at the start.
 - If the prompt is already detailed, change little: sharpen vague words, and add missing limb and hand placement.
@@ -1387,7 +1388,7 @@ USE WHAT THE USER GAVE
 - When keywords can be combined in several ways, choose the most natural one.
 
 FILL ONLY THE GAPS THAT MATTER
-- If they are missing, decide: what the subject is doing, a setting, the framing, the light, and the medium (a photograph, unless the keywords suggest another).
+- If they are missing, decide: what the subject is doing, a setting, the framing, the light, and the medium (a photograph, unless the keywords suggest another). Name the medium in the first sentence.
 - Give the subject the appearance and clothing the picture needs.
 - Keep the scene uncluttered. The keywords are the focus; the setting supports them with one to three fitting elements at most, described briefly and placed clearly. Do not add extra people or animals.
 - If the user asks for something minimal, keep it minimal.
@@ -6150,8 +6151,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           expand: {
             promptKey: "enhancePrompt",
             wrap: (t) => "Prompt to improve:\n\n" + t +
-              "\n\nReturn only the improved prompt. Add detail to what is named above; add no new people, objects, garments or background items.",
-            options: { temperature: 0.5, top_p: 0.9, repeat_penalty: 1.05, num_predict: 2048 },
+              "\n\nReturn only the improved prompt. Keep everything named above, including any style, light and quoted text. Describe only the people, things and place named above, more precisely.",
+            options: { temperature: 0.4, top_p: 0.9, repeat_penalty: 1.05, num_predict: 2048 },
             busy: "Enhancing", placeholder: "Enhancing prompt…", resultLabel: "✨ Enhanced Prompt",
           },
           create: {
