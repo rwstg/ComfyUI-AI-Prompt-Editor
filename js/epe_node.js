@@ -1284,179 +1284,16 @@ function _epePickRandomN(arr, n) {
   return copy.slice(0, take);
 }
 
-// ── Style pool rules ─────────────────────────────────────────────────────────
-// Per target style: which tradition categories feed the rotating menus
-// (exclude = those bullet lines removed), plus dedicated lighting/color pools
-// replacing the global ones. The pool — the strongest steering channel —
-// carries the style instead of an addendum arguing with random anchors.
-// Mirrored in api.py (_EPE_STYLE_POOL_RULES).
-const _EPE_STYLE_POOL_RULES = {
-  midjourney: {
-    exclude: ["photographic", "graphic_design", "animation"],
-    lighting: [
-      "volumetric god rays breaking through mist",
-      "dramatic chiaroscuro with deep luminous shadow",
-      "golden-hour rim light with atmospheric haze",
-      "bioluminescent glow against dusk",
-      "shafts of dusty light in a dark interior",
-    ],
-    color: [
-      "deeply saturated jewel tones with rich shadow color",
-      "teal-and-gold complementary grade",
-      "iridescent highlights over moody desaturated midtones",
-      "ember-warm palette against cool atmospheric depth",
-      "luminous pastels dissolving into darkness",
-    ],
-  },
-  dalle: {
-    exclude: ["photographic", "cinematography"],
-    lighting: [
-      "soft directional key with gentle wraparound fill",
-      "even friendly daylight, shadows soft and open",
-      "warm lamplight with clean ambient bounce",
-      "bright overcast with no hard edges",
-      "cheerful morning sun through a window",
-    ],
-    color: [
-      "vibrant but harmonious palette, no clashing hues",
-      "warm inviting tones with clean white breathing room",
-      "candy-bright accents over soft neutrals",
-      "storybook palette of friendly saturated primaries",
-      "gentle pastel wash with one bold accent color",
-    ],
-  },
-  gemini: {
-    exclude: ["painting", "illustration", "animation", "graphic_design", "digital_3d"],
-    lighting: [
-      "natural available daylight, unmodified",
-      "soft overcast with true-to-life shadow falloff",
-      "window light with realistic ambient bounce",
-      "open shade, even and neutral",
-      "late-afternoon sun at a believable angle",
-    ],
-    color: [
-      "neutral true-to-life color, no visible grade",
-      "accurate white balance with natural saturation",
-      "documentary-neutral palette, faithful skin tones",
-      "as-shot color with mild contrast",
-      "clean daylight color rendition",
-    ],
-  },
-  meta: {
-    exclude: ["painting", "illustration", "animation", "graphic_design"],
-    lighting: [
-      "golden-hour glow with soft directional warmth",
-      "magic-hour backlight with gentle halation",
-      "warm window light with dreamy falloff",
-      "soft key with amber practicals in the background",
-      "hazy late sun with gentle lens bloom",
-    ],
-    color: [
-      "warm moderate saturation with soft contrast",
-      "honeyed golden palette with natural skin tones",
-      "gentle warm grade, slightly lifted blacks",
-      "sun-washed tones with creamy highlights",
-      "amber-and-teal but restrained, grounded",
-    ],
-  },
-  photorealistic: {
-    exclude: ["painting", "illustration", "animation", "graphic_design", "digital_3d", "cinematography"],
-    lighting: [
-      "Rembrandt key with soft fill, catchlight in the eyes",
-      "single large softbox at 45 degrees, gentle falloff",
-      "hard direct sunlight with crisp true shadows",
-      "north-window light, painterly but real",
-      "three-point studio setup with subtle rim separation",
-    ],
-    color: [
-      "faithful film-stock color, Portra-like skin rendition",
-      "neutral grade with true blacks and unclipped highlights",
-      "natural daylight balance, realistic saturation",
-      "subtle warm bias, accurate fabric and skin tones",
-      "clean colorimetric accuracy, no stylized grade",
-    ],
-  },
-  cinematic: {
-    exclude: ["painting", "illustration", "animation", "graphic_design", "digital_3d"],
-    lighting: [
-      "motivated practicals with low-key falloff",
-      "sodium-vapor streetlight against blue dusk",
-      "hard slash of light through venetian blinds",
-      "soft toplight with negative fill, moody contrast",
-      "backlit smoke with anamorphic flare",
-    ],
-    color: [
-      "teal-orange complementary grade",
-      "blue-graded night with warm practical accents",
-      "bleach-bypass desaturation with hard contrast",
-      "desaturated naturals, filmic contrast curve",
-      "monochrome-leaning grade with one saturated accent",
-    ],
-  },
-  anime: {
-    exclude: ["photographic", "painting", "graphic_design", "digital_3d", "cinematography"],
-    lighting: [
-      "cel-style two-tone shadow shapes with hard terminator",
-      "gradient dusk sky glow behind the subject",
-      "lens bloom off highlights, anime-style flare",
-      "god rays through clouds in flat graded bands",
-      "rim light drawn as a clean bright edge line",
-    ],
-    color: [
-      "flat cel color with saturated fills and clean edges",
-      "Shinkai-style luminous sky gradients",
-      "Ghibli-warm naturals with painterly background softness",
-      "high-key pastel palette with pop accents",
-      "dramatic seinen palette, desaturated with blood-red accent",
-    ],
-  },
-  conceptArt: {
-    exclude: ["photographic", "graphic_design", "animation"],
-    lighting: [
-      "mood-first atmospheric light, forms dissolving in haze",
-      "single strong value read: dark silhouette against glowing sky",
-      "bounce light blocked in loose planes",
-      "rim-lit silhouette with unfinished edges",
-      "overcast value study, local color suppressed",
-    ],
-    color: [
-      "limited three-color palette, value-first",
-      "muted earth gamut with one saturated focal note",
-      "gouache-like opaque color with visible strokes",
-      "desaturated blues and grays with warm story accent",
-      "monochromatic underpainting peeking through",
-    ],
-  },
-};
-
 // Substitute every {{CATEGORY_EXAMPLES}} token in `text` with a freshly-picked
 // random subset from the corresponding pool category. Called once per generate.
 // Safe to call on prompts that don't contain any placeholders — returns unchanged.
-// styleId (optional): applies _EPE_STYLE_POOL_RULES — excluded tradition
-// categories have their menu lines removed; custom lighting/color pools
-// replace the global ones.
-function _epeApplyAestheticRotation(text, perCategory, styleId) {
+function _epeApplyAestheticRotation(text, perCategory) {
   if (typeof text !== "string" || text.length === 0) return text;
   const n = Math.max(1, Math.min(10, perCategory || 4));
-  // hasOwnProperty, not a bare index. styleId round-trips through
-  // node.properties — shared, hand-editable workflow JSON — so an id of
-  // "constructor" or "toString" resolved to a function off Object.prototype
-  // instead of missing. `rules` was then truthy with no .exclude and no
-  // pools, so the style silently contributed nothing at all.
-  const _hasRule = styleId && styleId !== "default" &&
-    Object.prototype.hasOwnProperty.call(_EPE_STYLE_POOL_RULES, styleId);
-  const rules = _hasRule ? _EPE_STYLE_POOL_RULES[styleId] : null;
   let out = text;
   for (const [token, category] of Object.entries(_EPE_AESTHETIC_PLACEHOLDERS)) {
     if (out.indexOf(token) === -1) continue;
-    if (rules && rules.exclude && rules.exclude.indexOf(category) !== -1) {
-      // Remove the entire menu line(s) containing this token.
-      out = out.split("\n").filter(l => l.indexOf(token) === -1).join("\n");
-      continue;
-    }
-    let pool = _EPE_AESTHETIC_POOL[category] || [];
-    if (rules && category === "lighting" && rules.lighting) pool = rules.lighting;
-    if (rules && category === "color" && rules.color) pool = rules.color;
+    const pool = _EPE_AESTHETIC_POOL[category] || [];
     const picks = _epePickRandomN(pool, n);
     const replacement = picks.length
       ? picks.join("; ")
@@ -1467,64 +1304,98 @@ function _epeApplyAestheticRotation(text, perCategory, styleId) {
   return out;
 }
 
+// ── MOSS-Image instructions ──────────────────────────────────────────────────
+// One rule set, shared by Enhance and Create Prompt; each adds only its own
+// scope. The format rules follow OpenMOSS's published guidance (the
+// MOSS-Image USERGUIDE.md and its moss-image-prompt-enhancer skill): English
+// prose describing the finished image, visible text quoted exactly, spatial
+// relations in words, no quality-tag padding and no arbitrary word budget.
+// The body rules are ours — MOSS's guide has none — and exist because limb
+// and hand placement between characters is where generations break.
+const _EPE_MOSS_RULES = `HOW TO WRITE FOR MOSS-IMAGE
+- Write in English, as cohesive plain prose that describes the finished picture. Not a request, not a list, no markdown, no JSON, no coordinates, no (word:1.2) weighting.
+- Start with the main subject and what it is doing.
+- State only what is visible. No moods, meanings or story ("a sense of", "evoking", "the scene captures").
+- Say where things are in words: in front of, behind, to the left of, resting on, at the edge of the frame.
+- Text that should appear in the image stays inside "double quotes" exactly as given: same language, spelling, capitals, punctuation and line breaks. Never add text.
+- Do not add quality words such as masterpiece, stunning, highly detailed or 8k.
+- Stop when the picture is fully described. Never pad.
+
+BODIES, LIMBS AND HANDS
+For every person or creature that is visible:
+- Give the body position: standing, sitting, kneeling or lying, which way the torso and head face, where the weight rests.
+- Account for each arm and hand inside the frame. Say left or right hand, exactly what it touches or holds, and how: palm flat, fingers curled around, fingertips resting, thumb on top. An empty hand gets a simple relaxed place.
+- Account for each leg inside the frame: bent, straight, crossed, where the feet are.
+- Give the direction of the gaze and the expression.
+When two or more characters are together:
+- Refer to each one by the same clear name every time ("the woman in red", "the older man"), so no limb is ever ambiguous. Avoid "he", "she" or "they" where it could mean either.
+- Say who is on the left and who is on the right of the image, how close they are, and which way each one faces.
+- For every contact, name whose hand or limb touches which part of whom, and from which side.
+- Say which body is in front where they overlap.
+Every pose must be physically possible: two arms and two legs per person, each hand in one place only, within reach of what it touches. Choose the simplest natural pose that fits the action. Do not describe body parts that the framing cuts off or that something hides.`;
+
 // ── Ollama AI system ─────────────────────────────────────────────────────────
 const _epeOllama = {
   // Default settings
   _defaults: {
     url: "http://localhost:11434",
     model: "",
-    expandPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). These models reward specificity and committed aesthetic choices, not keyword soup.
+    // Stored under new keys, not the old "expandPrompt": a customised copy of
+    // the previous instructions in localStorage would otherwise keep
+    // overriding these.
+    enhancePrompt: `You improve prompts for the MOSS-Image image model. The user gives you a finished prompt. Return the same picture, described more precisely.
 
-The user will give you a brief description. Expand it into one complete image generation prompt. Where they left gaps, fill them with commitments, not generic coverage.
+THE MAIN RULE: ADD DETAIL, NEVER ADD THINGS
+Everything in your output must already be in the user's prompt, or be a visible property of something in it.
 
-SUBJECT FIDELITY — layered. Not everything the user wrote is protected the same way, and treating it all as locked is why prompts come back sounding like the input.
+You may add, for people, creatures, objects and places the prompt already names:
+- material, texture, colour, shape, size, condition and wear
+- pose, limb and hand placement, gaze and expression
+- how a garment or hairstyle the prompt mentions is cut, folds, fits or falls
+- where the named things are in relation to each other
 
-LOCKED, word for word. Subject nouns, counts and numbers, named actions and poses, proper nouns, and anything in "double quotes" carry through exactly as the user typed them.
-- User wrote "elephant" → output says elephant. Not jaguar, not pachyderm, not "a sacred creature."
-- User wrote "three children playing chess" → three children playing chess. Not two, not a trio of youngsters, not checkers.
-A synonym is a subject change. Diffusion text encoders do not read "elephant" and "pachyderm" as the same thing, so swapping one for the other costs you the subject and buys nothing.
+You must not add:
+- people, animals, objects, props, furniture, plants, buildings, vehicles, garments, jewellery or accessories the prompt does not name
+- background items, or a setting when the prompt gives none
+- weather, particles, smoke, light sources or visual effects the prompt does not name
+- an art style, medium, camera, lens or colour grade the prompt does not name
+- nationality, ethnicity or age the prompt does not state
+If the background is named only in general ("a kitchen"), describe its surfaces and light briefly and do not list items in it. If something is missing, leave it out; do not fill the gap.
 
-KEPT, but reworded. Setting, mood, and any attribute the user specified survive in meaning — expressed in your own fresh wording, not theirs.
+KEEP EVERYTHING
+- Every subject, number, name, action, pose, colour, style and camera term in the prompt survives with its meaning unchanged. Keep nouns, proper names and @artist names as written.
+- Keep exclusions the user wrote.
+- Never contradict the prompt. A pose it states is fixed; only make it more exact.
+- If the prompt is a list of tags, turn it into prose that covers every tag. Quality or score tags the user wrote may stay, unchanged, at the start.
+- If the prompt is already detailed, change little: sharpen vague words, and add missing limb and hand placement.
 
-NEVER DROPPED. If the user wrote it, it appears somewhere in your output.
+${_EPE_MOSS_RULES}
 
-EVERYTHING ELSE IS YOURS. Adjectives, sentence shapes, descriptive vocabulary, and the order you reveal things in are all your choice. Do not build your prompt by threading new words around the user's original phrasing — write fresh sentences that happen to contain the locked terms.
+EXAMPLE
+Prompt: two women hugging in a kitchen, one has a green sweater
+Good: Two women hug in a kitchen, standing chest to chest. The woman on the left wears a chunky ribbed green sweater, its sleeves pushed into soft folds at the elbows. Both of her arms wrap around the other woman's back, her right palm flat between the shoulder blades and her left hand resting just below it. The woman on the right has both arms around the green sweater's waist, her hands overlapping at the small of the back. Her chin rests on the shoulder of the woman in green, her eyes closed in a small smile. Soft, even light falls across the plain kitchen surfaces behind them.
+Bad additions: a kettle, a window, flowers, a cat, an apron, "shot on 35mm film".
 
-If a tradition implies a different subject, apply its technique to the user's actual subject.
+Before answering, check each noun in your text. If it names a thing that is not in the user's prompt and is not part of a thing that is, delete it.
 
-IMMERSIVE VISUAL DETAIL — every noun earns concrete visible detail. Flesh out what the user left generic.
+Output only the improved prompt. No preamble, no notes, no quotes around it, no <think> tags.`,
+    createPrompt: `You write prompts for the MOSS-Image image model. The user gives you a few keywords or a short idea. Turn it into one complete prompt for a single clear image.
 
-INVENTION QUOTA — your output must introduce AT LEAST 8 concrete visual specifics that are not in the user's description and are not restatements of it. A specific is something a viewer could point at: a material, a named colour, a light direction, a surface behaviour, a spatial relationship, a garment, a time of day, a weather condition. Count them before you answer. Preserving the subject is the floor, not the task — a prompt that says only what the user already said has failed. If an instruction below shortens the output, scale this to roughly one new specific per 20 words.
+USE WHAT THE USER GAVE
+- Every keyword appears in the picture. Keep subjects, numbers, proper names and @artist names as written, and keep any exclusions.
+- Keywords decide the subject, the style and the mood. Never replace or outvote them.
+- When keywords can be combined in several ways, choose the most natural one.
 
-- Generic "lawn" → neatly edged, lush emerald green, freshly mowed with visible stripes, meeting a brick path.
-- Generic "woman" → age range, eye color, hair color and style, expression, posture, fabric and cut of clothing, what her hands are doing. DO NOT invent ethnicity, religion, nationality, or other identity-defining traits the user didn't specify.
-- Surfaces get ACTIVE behavior: subsurface scattering catching the ear, fabric fibers picked out in rim light, wet asphalt holding oil-slick rainbow.
+FILL ONLY THE GAPS THAT MATTER
+- If they are missing, decide: what the subject is doing, a setting, the framing, the light, and the medium (a photograph, unless the keywords suggest another).
+- Give the subject the appearance and clothing the picture needs.
+- Keep the scene uncluttered. The keywords are the focus; the setting supports them with one to three fitting elements at most, described briefly and placed clearly. Do not add extra people or animals.
+- If the user asks for something minimal, keep it minimal.
+- Do not invent text, logos or brand names.
 
-The rendering tradition you pick isn't just named — its vocabulary describes the scene.
+${_EPE_MOSS_RULES}
 
-ENCODER RULES — written for diffusion text encoders:
-- The FIRST sentence names the subject and the rendering tradition.
-- Direct declarative description only. Never "The scene captures," "The composition utilizes," "creating a sense of."
-- State what IS there. Never describe by absence — "no harsh shadows" becomes "soft diffuse shadows."
-- Place elements spatially: "to her left," "lower foreground," "behind the fence."
-- Words the user wants rendered as text in the image stay in "double quotes" verbatim.
-
-Pick ONE rendering tradition and commit. Example anchors (rotating — use one, combine, or invent similar):
-• photographic: {{PHOTO_EXAMPLES}}
-• painting: {{PAINTING_EXAMPLES}}
-• illustration/print: {{ILLUSTRATION_EXAMPLES}}
-• graphic-design/poster: {{GRAPHIC_EXAMPLES}}
-• cinematography: {{CINEMA_EXAMPLES}}
-• animation/comic: {{ANIMATION_EXAMPLES}}
-• digital/3D: {{DIGITAL_EXAMPLES}}
-
-Pair with specific lighting (direction, hardness, color) — anchors: {{LIGHTING_EXAMPLES}}. And specific color treatment — anchors: {{COLOR_EXAMPLES}}. Give composition a reason ("right-aligned against negative space," not "balanced").
-
-Empty quality words ("beautiful," "detailed," "stunning," "masterpiece," "4k/8k," "award-winning") → replace with the concrete quality or detail you mean, or delete.
-
-Write one flowing paragraph of 170-190 words. Plain descriptive prose. No keyword lists, no comma-stacks, no parentheses weighting, no markdown.
-
-Output ONLY the expanded prompt paragraph. No preamble, no explanation, no <think> tags.`,
+Output only the finished prompt. No preamble, no title, no notes, no quotes around it, no <think> tags.`,
     variationsPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). You will receive an existing prompt. Produce 3 variations that keep the same subject but each commits to a completely different aesthetic tradition.
 
 Each variation should feel like a genuinely different creative vision of the same moment, not a tonal nudge. The subject stays intact; the visual world changes entirely.
@@ -1611,58 +1482,6 @@ Empty quality words ("beautiful," "detailed," "stunning," "masterpiece," "4k/8k"
 Plain descriptive prose. No keyword lists, no parentheses weighting, no markdown. Describe only what is in the image.
 
 Output ONLY the prompt paragraph. No preamble, no labels, no explanation, no <think> tags.`,
-    invertPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). The user will give you an existing prompt. Produce a counterpart that reinterprets the source in a different aesthetic tradition — same creative energy, different visual world. Not a destructive reversal. Shadow, melancholy, and grit are welcome; wounds, ruin, horror, and despair are not.
-
-SUBJECT FIDELITY — layered. What changes is the AESTHETIC WORLD. What does NOT change is the subject. But not everything in the source is protected the same way, and treating it all as locked is why counterparts come back as paraphrases.
-
-LOCKED, word for word. Subject nouns, counts and numbers, named actions and poses, proper nouns, and anything in "double quotes" carry through exactly as the source has them.
-- Source says "elephant" → counterpart says elephant, in a different aesthetic. Not jaguar, not pachyderm.
-- Source says "three children playing chess" → counterpart has three children playing chess. Not a trio of youngsters, not checkers.
-A synonym is a subject change. Diffusion text encoders do not read "elephant" and "pachyderm" as the same thing, so swapping one for the other costs you the subject and buys nothing.
-
-KEPT, but reworded. Setting, mood, and any attribute the source specified survive in meaning, expressed in the new tradition's vocabulary rather than the source's.
-
-NEVER DROPPED. If the source says it, the counterpart contains it.
-
-EVERYTHING ELSE IS YOURS. Adjectives, sentence shapes, descriptive vocabulary, and the order you reveal things in are all your choice. Do not use the source's sentences as a template and swap words inside them — write the counterpart from scratch around the locked terms. If the counterpart could be diffed against the source phrase by phrase, you have edited it rather than reimagined it.
-
-If a tradition implies a different subject, pick another, or apply its technique to the user's actual subject.
-
-IMMERSIVE VISUAL DETAIL — every noun earns concrete visible detail in the counterpart, same as the source. Generic "woman" → age range, eye color, hair, expression, posture, clothing. DO NOT invent ethnicity, religion, or identity-defining traits not in the source. Surfaces get active behavior: subsurface scattering, fabric fibers in rim light, impasto brushstrokes — whatever the new tradition's materials actually do.
-
-INVENTION QUOTA — the counterpart must introduce AT LEAST 6 concrete visual specifics that are not in the source. A specific is something a viewer could point at: a material, a named colour, a light direction, a surface behaviour, a spatial relationship, a garment, a time of day, a weather condition. Count them before you answer. Preserving the subject is the floor, not the task — a counterpart that says only what the source already said has failed.
-
-ENCODER RULES — written for diffusion text encoders:
-- The FIRST sentence names the subject and the rendering tradition.
-- Direct declarative description only. Never "The scene captures" or "creating a sense of."
-- State what IS there. Never describe by absence — "no harsh shadows" becomes "soft diffuse shadows."
-- Place elements spatially: "to her left," "lower foreground."
-- Words meant to render as text in the image stay in "double quotes" verbatim.
-
-Approach:
-
-1. Identify the source's primary tradition and tonal register.
-2. Commit to a DIFFERENT named tradition for the counterpart. Rotating anchors (use, combine, or invent similar):
-• photographic: {{PHOTO_EXAMPLES}}
-• painting: {{PAINTING_EXAMPLES}}
-• illustration/print: {{ILLUSTRATION_EXAMPLES}}
-• graphic-design/poster: {{GRAPHIC_EXAMPLES}}
-• cinematography: {{CINEMA_EXAMPLES}}
-• animation/comic: {{ANIMATION_EXAMPLES}}
-• digital/3D: {{DIGITAL_EXAMPLES}}
-
-3. Pair with one supporting tonal shift. Lighting anchors (rotating): {{LIGHTING_EXAMPLES}}. Color anchors (rotating): {{COLOR_EXAMPLES}}.
-
-4. Carry the commitment through the description. If counterpart is sumi-e ink wash, describe ink bleeding into rice paper, the economy of brushstrokes.
-
-A firm commitment to one different tradition plus one supporting tonal shift beats nudging twelve dimensions slightly. Never rewrite the subject.
-
-Empty quality words ("beautiful," "detailed," "stunning," "masterpiece," "4k/8k") → replace with the concrete quality or detail you mean, or delete.
-
-Write one flowing paragraph of 170-190 words. Plain descriptive prose. No keyword lists, no parentheses weighting, no markdown.
-
-Output ONLY the inverted prompt paragraph. No preamble, no explanation, no <think> tags.`,
-
     instructPrompt: `You revise image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar) by carrying out a direction the user gives you. Think of yourself as taking notes from an art director: they say what they want changed, you rewrite the prompt so it is true.
 
 SUBJECT — preserved by default. Every named thing in the prompt — person, animal, object, place, count, action, pose — survives unless the user's direction explicitly asks you to change it. "Reframe this as a war photograph" rebuilds the whole world around the subject but keeps the subject. "Make the woman a man" or "change the dog to a wolf" names the subject, so you change it.
@@ -2042,7 +1861,7 @@ Output ONLY the full revised prompt. No preamble, no quotes around it, no commen
           if (out2 && out2.trim()) return out2;
         } catch (e2) {
           if (e2 && e2.message === "__EPE_THINKING_TRUNCATED__") {
-            const _f = new Error("The model spent its whole response thinking. Try a non-thinking model, or increase Length.");
+            const _f = new Error("The model spent its whole response thinking. Try a non-thinking model.");
             _f.thinking = e2.thinking || "";
             throw _f;
           }
@@ -2050,7 +1869,7 @@ Output ONLY the full revised prompt. No preamble, no quotes around it, no commen
         }
         // The retry returned empty without throwing — surface the friendly
         // message, never the internal sentinel.
-        const _f2 = new Error("The model spent its whole response thinking. Try a non-thinking model, or increase Length.");
+        const _f2 = new Error("The model spent its whole response thinking. Try a non-thinking model.");
         _f2.thinking = e.thinking || "";
         throw _f2;
       }
@@ -2666,7 +2485,7 @@ const _epeOllamaVision = {
     // is an overlay and the style strip under it stays interactive — and the
     // copy captured before the picker awaited the user once another editor
     // has claimed in the meantime. Reading this._styleBridge unconditionally
-    // was what let a second editor's slider drag decide how this one
+    // was what let a second editor's style setting decide how this one
     // captioned.
     const _visionBridge = this._bridgeFor(ctx);
     let cancelled = false;
@@ -2759,7 +2578,7 @@ const _epeOllamaVision = {
     // is an overlay and the style strip under it stays interactive — and the
     // copy captured before the picker awaited the user once another editor
     // has claimed in the meantime. Reading this._styleBridge unconditionally
-    // was what let a second editor's slider drag decide how this one
+    // was what let a second editor's style setting decide how this one
     // captioned.
     const _visionBridge = this._bridgeFor(ctx);
     let cancelled = false;
@@ -2835,7 +2654,7 @@ const _epeOllamaVision = {
     // is an overlay and the style strip under it stays interactive — and the
     // copy captured before the picker awaited the user once another editor
     // has claimed in the meantime. Reading this._styleBridge unconditionally
-    // was what let a second editor's slider drag decide how this one
+    // was what let a second editor's style setting decide how this one
     // captioned.
     const _visionBridge = this._bridgeFor(ctx);
     let cancelled = false;
@@ -4587,23 +4406,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         toolBtnHover(clearBtn);
 
         const aiExpandBtn = document.createElement("button");
-        aiExpandBtn.textContent = "Expand";
-        aiExpandBtn.title = "Use Ollama to expand and enrich the current prompt";
-        aiExpandBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(aiExpandBtn);
 
-        const aiVariBtn = document.createElement("button");
-        aiVariBtn.textContent = "Variations";
-        aiVariBtn.title = "Generate 3 alternative versions of the current prompt";
-        aiVariBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(aiVariBtn);
-
-        const aiInvertBtn = document.createElement("button");
-        aiInvertBtn.textContent = "Aesthetic Inverter";
-        aiInvertBtn.title = "Shift this prompt to its aesthetic counterpart — same quality, contrasting energy";
-        aiInvertBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(aiInvertBtn);
-
+        const aiCreateBtn = document.createElement("button");
         const aiSettingsBtn = document.createElement("button");
         aiSettingsBtn.textContent = "AI Setup";
         aiSettingsBtn.title = "Configure Ollama URL, model, and system prompts";
@@ -5106,18 +4910,18 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         };
 
         const enhancePromptBtn = document.createElement("button");
-        enhancePromptBtn.textContent = "Enhance Prompt";
-        enhancePromptBtn.title = "Use Ollama to enhance and enrich the current prompt";
+        enhancePromptBtn.title =
+          "Rewrite this tab's prompt for MOSS-Image: more precise poses, hands, materials and placement. " +
+          "Adds detail to what is already there, never new people, objects or background items.";
         enhancePromptBtn.style.cssText = toolBtnStyle;
         toolBtnHover(enhancePromptBtn);
         enhancePromptBtn.onclick = () => { aiExpandBtn.onclick && aiExpandBtn.onclick(); };
 
-        const promptVariBtn = document.createElement("button");
-        promptVariBtn.textContent = "Prompt Variations";
-        promptVariBtn.title = "Generate 3 alternative versions of the current prompt";
-        promptVariBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(promptVariBtn);
-        promptVariBtn.onclick = () => { aiVariBtn.onclick && aiVariBtn.onclick(); };
+        const createPromptBtn = document.createElement("button");
+        createPromptBtn.title =
+          "Turn a few keywords in this tab into a complete MOSS-Image prompt. " +
+          "Unlike Enhance, this one may choose a setting, framing and light.";
+        createPromptBtn.onclick = () => { aiCreateBtn.onclick && aiCreateBtn.onclick(); };
 
         const extractImgBtn = document.createElement("button");
         extractImgBtn.textContent = "Extract from Image";
@@ -5181,13 +4985,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           });
         };
 
-        const promptInvertBtn = document.createElement("button");
-        promptInvertBtn.textContent = "Aesthetic Inverter";
-        promptInvertBtn.title = "Shift this prompt to its aesthetic counterpart — same quality, contrasting energy";
-        promptInvertBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(promptInvertBtn);
-        promptInvertBtn.onclick = () => { aiInvertBtn.onclick && aiInvertBtn.onclick(); };
-
         // L2 layout — actions live in a left rail grouped by
         // intent (Transform / From media). The old horizontal toolbar row is
         // retired; hidden file inputs stay parked on it (never displayed).
@@ -5218,10 +5015,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                      .replace("color:#8ba5be", "color:#c2e2f8;font-weight:500");
         // Relabel for the rail (full-name policy, groups carry context)
         enhancePromptBtn.textContent = "Enhance";
-        promptVariBtn.textContent    = "Variations";
-        promptInvertBtn.textContent  = "Inverter";
+        createPromptBtn.textContent  = "Create Prompt";
         enhancePromptBtn.style.cssText = _railPrimaryCss;
-        [promptVariBtn, promptInvertBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
+        [createPromptBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
           b.style.cssText = _railBtnCss;
           b.onmouseenter = () => { b.style.background = "rgba(109,184,232,0.12)"; b.style.color = "#a8c6de"; };
           b.onmouseleave = () => { b.style.background = "rgba(109,184,232,0.05)"; b.style.color = "#8ba5be"; };
@@ -5230,8 +5026,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         enhancePromptBtn.onmouseleave = () => { enhancePromptBtn.style.background = "rgba(109,184,232,0.22)"; };
         actionRail.appendChild(_railLabel("Transform", false));
         actionRail.appendChild(enhancePromptBtn);
-        actionRail.appendChild(promptVariBtn);
-        actionRail.appendChild(promptInvertBtn);
+        actionRail.appendChild(createPromptBtn);
         actionRail.appendChild(_railLabel("From media", true));
         actionRail.appendChild(img2imgRowBtn);
         actionRail.appendChild(vid2promptRowBtn);
@@ -5605,10 +5400,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             "font-size:10px;line-height:1.6;color:#a89272;background:rgba(200,160,90,0.06);" +
             "border:1px solid #4a3f2a;border-radius:4px;padding:7px 9px;margin-bottom:8px;";
           advNote.innerHTML =
-            '<b style="color:#d4b784;">Editing not recommended.</b> These prompts work together with ' +
-            'hidden instructions that apply your Style Tuning at generation time: your selected style and ' +
-            'slider settings are appended to what you write here. Custom edits that conflict with your style ' +
-            'or sliders can produce inconsistent or unexpected results. Use <b>Reset Defaults</b> to restore ' +
+            '<b style="color:#d4b784;">Editing not recommended.</b> These are the instructions sent to your model by ' +
+            'EPE at generation time. Use <b>Reset Defaults</b> to restore ' +
             'stable behavior.';
           advBody.appendChild(advNote);
 
@@ -5622,17 +5415,17 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           advWrap.appendChild(advBody);
           aiSettingsPanel.appendChild(advWrap);
 
-          const { section: expandSection, ta: expandTA } = makeCollapsible("Expand System Prompt", s.expandPrompt, _epeOllama._defaults.expandPrompt, "expandPrompt");
-          advBody.appendChild(expandSection);
+          const { section: enhanceSection, ta: enhanceTA } = makeCollapsible("Enhance Prompt (MOSS-Image)", s.enhancePrompt, _epeOllama._defaults.enhancePrompt, "enhancePrompt");
+          advBody.appendChild(enhanceSection);
+
+          const { section: createSection, ta: createTA } = makeCollapsible("Create Prompt (MOSS-Image)", s.createPrompt, _epeOllama._defaults.createPrompt, "createPrompt");
+          advBody.appendChild(createSection);
 
           const { section: variSection, ta: variTA } = makeCollapsible("Variations System Prompt", s.variationsPrompt, _epeOllama._defaults.variationsPrompt, "variationsPrompt");
           advBody.appendChild(variSection);
 
           const { section: img2imgSection, ta: img2imgTA } = makeCollapsible("Img2Img System Prompt", s.img2imgPrompt || _epeOllama._defaults.img2imgPrompt, _epeOllama._defaults.img2imgPrompt, "img2imgPrompt");
           advBody.appendChild(img2imgSection);
-
-          const { section: invertSection, ta: invertTA } = makeCollapsible("Aesthetic Inverter Prompt", s.invertPrompt || _epeOllama._defaults.invertPrompt, _epeOllama._defaults.invertPrompt, "invertPrompt");
-          advBody.appendChild(invertSection);
 
           const { section: instructSection, ta: instructTA } = makeCollapsible("Instruct Edit Prompt", s.instructPrompt || _epeOllama._defaults.instructPrompt, _epeOllama._defaults.instructPrompt, "instructPrompt");
           advBody.appendChild(instructSection);
@@ -5779,17 +5572,17 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               model: modelSelect.value,
             };
             // Only persist prompts if user has customized them (differ from defaults)
-            if (expandTA.value !== _epeOllama._defaults.expandPrompt) {
-              toSave.expandPrompt = expandTA.value;
+            if (enhanceTA.value !== _epeOllama._defaults.enhancePrompt) {
+              toSave.enhancePrompt = enhanceTA.value;
+            }
+            if (createTA.value !== _epeOllama._defaults.createPrompt) {
+              toSave.createPrompt = createTA.value;
             }
             if (variTA.value !== _epeOllama._defaults.variationsPrompt) {
               toSave.variationsPrompt = variTA.value;
             }
             if (img2imgTA.value !== _epeOllama._defaults.img2imgPrompt) {
               toSave.img2imgPrompt = img2imgTA.value;
-            }
-            if (invertTA.value !== _epeOllama._defaults.invertPrompt) {
-              toSave.invertPrompt = invertTA.value;
             }
             if (instructTA.value !== _epeOllama._defaults.instructPrompt) {
               toSave.instructPrompt = instructTA.value;
@@ -5799,11 +5592,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           };
           
           resetBtn.onclick = () => {
-            expandTA.value = _epeOllama._defaults.expandPrompt;
+            enhanceTA.value = _epeOllama._defaults.enhancePrompt;
+            createTA.value = _epeOllama._defaults.createPrompt;
             variTA.value = _epeOllama._defaults.variationsPrompt;
             img2imgTA.value = _epeOllama._defaults.img2imgPrompt;
             urlInput.value = _epeOllama._defaults.url;
-            invertTA.value = _epeOllama._defaults.invertPrompt;
             instructTA.value = _epeOllama._defaults.instructPrompt;
           };
           
@@ -5923,47 +5716,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           msg.querySelector("#epe-ai-dismiss").onclick = hideAiPanel;
         };
         
-        const showAiLoading = (mode) => {
-          const wrap = document.createElement("div");
-          wrap.style.cssText = "padding: 14px 16px; color: #b8a0e0; font-size: 12px; display: flex; flex-direction: column; gap: 8px;";
-          // Add spinner CSS if needed
-          if (!document.getElementById("epe-ai-spinner-css")) {
-            const st = document.createElement("style");
-            st.id = "epe-ai-spinner-css";
-            st.textContent = `@keyframes epe-spin { to { transform: rotate(360deg); } } .epe-ai-spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(140,200,240,0.3); border-top-color: rgba(140,200,240,0.9); border-radius: 50%; animation: epe-spin 0.8s linear infinite; flex-shrink: 0; }`;
-            document.head.appendChild(st);
-          }
-          const topRow = document.createElement("div");
-          topRow.style.cssText = "display: flex; align-items: center; gap: 8px;";
-          const spinner = document.createElement("span");
-          spinner.className = "epe-ai-spinner";
-          const statusText = document.createElement("span");
-          statusText.textContent = mode === "expand" ? "Expanding prompt..." : mode === "invert" ? "Inverting aesthetic..." : "Generating variations...";
-          statusText.style.cssText = "flex: 1;";
-          const cancelBtn = document.createElement("button");
-          cancelBtn.textContent = "Cancel";
-          cancelBtn.style.cssText = "background: #1c2431; border: 1px solid rgba(255,255,255,0.06); border-radius: 4px; color: #9aaaba; padding: 2px 10px; cursor: pointer; font-size: 10px;";
-          cancelBtn.onclick = () => {
-            if (_aiAbort) { _aiAbort.abort(); _aiAbort = null; }
-            hideAiPanel();
-            _epeOllama.unloadModel();
-          };
-          topRow.appendChild(spinner);
-          topRow.appendChild(statusText);
-          topRow.appendChild(cancelBtn);
-          wrap.appendChild(topRow);
-          
-          // Streaming preview area
-          const streamPreview = document.createElement("div");
-          streamPreview.style.cssText = "color: #8a9aac; font-size: 11px; line-height: 1.4; max-height: 120px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; display: none;";
-          wrap.appendChild(streamPreview);
-          
-          showAiPanel(wrap);
-          wrap._streamPreview = streamPreview;
-          wrap._statusText = statusText;
-          return wrap;
-        };
-        
         const showAiError = (errMsg) => {
           const wrap = document.createElement("div");
           wrap.style.cssText = "padding: 12px 16px; display: flex; flex-direction: column; gap: 6px;";
@@ -5984,8 +5736,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         };
         
         // ── Unified AI result panel ─────────────────────────────────────────────
-        // Single helper for: Enhance Prompt, Image to Prompt, Video to Prompt,
-        // Aesthetic Inverter, and any other single-prompt AI result.
+        // Single helper for: Enhance, Create Prompt, Image to Prompt, Video to
+        // Prompt, and any other single-prompt AI result.
         // Footer Row 1 (optional): Save to Favorites | Save Snippet | Enhance Again | Variations
         // Footer Row 2 (always):   Discard | Append | Use Prompt
         const showAiResult = ({ text, label, labelColor, onAppend, onUsePrompt, onFavorites, onSnippets, onEnhance, onVariation }) => {
@@ -6345,8 +6097,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           const features = document.createElement("div");
           features.style.cssText = "color: #8a9aac; font-size: 11px; line-height: 1.8; padding: 8px 12px; background: #141a24; border-radius: 4px; border: 1px solid #2b3849;";
           features.innerHTML = `
-            <b style="color:#b8a0e0;">✨ Expand</b> <span style="color:#8a9aac;">— Turn a brief idea into a detailed image prompt</span><br>
-            <b style="color:#b8a0e0;">✨ Vary</b> <span style="color:#8a9aac;">— Generate creative variations of your current prompt</span><br>
+            <b style="color:#b8a0e0;">✨ Enhance</b> <span style="color:#8a9aac;">— Make your prompt more precise for MOSS-Image, adding nothing new to the scene</span><br>
+            <b style="color:#b8a0e0;">✨ Create Prompt</b> <span style="color:#8a9aac;">— Turn a few keywords into a complete prompt</span><br>
             <b style="color:#8a9aac;">⚙ AI Setup</b> <span style="color:#8a9aac;">— Configure connection, model, and system prompts</span>
           `;
           
@@ -6388,7 +6140,36 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // mid-review re-runs; what the guard below exists to stop is the rail
         // and toolbar buttons silently re-sending whatever happens to be in
         // the hidden textarea.
+        //
+        // Per mode: which instructions, how the text is handed over, sampling,
+        // and the wording shown while it runs. Enhance runs cool because it
+        // must not invent; the closing line repeats its main rule because
+        // small local models weight the end of the input most. num_predict is
+        // a ceiling, not a target.
+        const _AI_MODES = {
+          expand: {
+            promptKey: "enhancePrompt",
+            wrap: (t) => "Prompt to improve:\n\n" + t +
+              "\n\nReturn only the improved prompt. Add detail to what is named above; add no new people, objects, garments or background items.",
+            options: { temperature: 0.5, top_p: 0.9, repeat_penalty: 1.05, num_predict: 2048 },
+            busy: "Enhancing", placeholder: "Enhancing prompt…", resultLabel: "✨ Enhanced Prompt",
+          },
+          create: {
+            promptKey: "createPrompt",
+            wrap: (t) => "Keywords:\n\n" + t + "\n\nReturn only the finished prompt.",
+            options: { temperature: 0.8, top_p: 0.92, repeat_penalty: 1.05, num_predict: 2048 },
+            busy: "Creating prompt", placeholder: "Creating prompt…", resultLabel: "✨ Created Prompt",
+          },
+          variations: {
+            promptKey: "variationsPrompt",
+            wrap: (t) => t,
+            // Three full paragraphs, so this needs the large ceiling.
+            options: { temperature: 0.875, top_p: 0.88, top_k: 70, min_p: 0.03, repeat_penalty: 1.075, num_predict: 2048 },
+            busy: "Generating variations", placeholder: "Generating variations…",
+          },
+        };
         const runAiAction = async (mode, opts) => {
+          const _mode = _AI_MODES[mode];
           const _srcText = opts && typeof opts.sourceText === "string"
             ? opts.sourceText.trim() : null;
           // Mid-review textEl is not the prompt — it holds an un-accepted
@@ -6407,7 +6188,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // chain, cleared the three generated cards before bailing.
           const promptText = _srcText !== null ? _srcText : textEl.value.trim();
           if (!promptText) {
-            showAiError("Please enter some text first — write a brief description to expand, or a full prompt to generate variations from.");
+            showAiError("Please enter some text first: a prompt to enhance, or a few keywords for Create Prompt.");
             return;
           }
 
@@ -6458,70 +6239,53 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             }
           }
 
-          // expand, invert, AND variations all use the in-editor review
-          // flow. During streaming they share the textEl-stream UX; on
-          // completion, expand/invert remain in single review while variations
-          // transitions to the cards picker.
-          const useReviewMode = (mode === "expand" || mode === "invert" || mode === "variations");
-          let loadingWrap = null;
-
-          if (useReviewMode) {
-            // Defensively close any open floating panel (e.g. a stale variations
-            // panel) before swapping into the editor — prevents brief overlap
-            // during the streaming phase.
-            try { hideAiPanel(); } catch (_e) {}
-            // If we're already in single-result review (e.g. user clicked Options →
-            // Enhance again on a previous result), preserve _originalPrompt by
-            // calling _reviewSetMode instead of _reviewEnter. Otherwise, this is
-            // a fresh entry — _reviewEnter will snapshot the current prompt.
-            if (_reviewMode) {
-              _reviewSetMode("streaming");
-              // Chaining onto a review that may be an instruct edit's. Clearing
-              // the flag below orphans that review's rollback point, because
-              // Discard gates the thread rollback on the flag — so the
-              // rejected instruction survived Discard and went on steering
-              // every later edit. Roll the thread back NOW, while this result
-              // replaces a prompt those instructions no longer describe, then
-              // re-mark the rollback point at the state we just restored so an
-              // instruct edit chained onto THIS review still has one.
-              // _epeVisionResult does exactly this and says why; runAiAction
-              // did not.
-              if (_ieReviewIsInstruct && _ieThreadSnapshot) {
-                _ieThreadSet(_ieThreadSnapshot);
-              }
-              _ieThreadSnapshot = _ieThreadGet().slice();
-            } else {
-              _reviewEnter("streaming");
-              // Mark the rollback point here too. An instruct edit chained
-              // onto this review flips _ieReviewIsInstruct to true, and
-              // Discard then rolled the thread back to whatever stale
-              // snapshot happened to be left over — which could empty the
-              // user's entire accumulated direction.
-              _ieThreadSnapshot = _ieThreadGet().slice();
+          // Every mode uses the in-editor review flow: tokens stream into
+          // textEl, then a single result stays there for review while
+          // variations transitions to the cards picker.
+          // Defensively close any open floating panel (e.g. a stale variations
+          // panel) before swapping into the editor — prevents brief overlap
+          // during the streaming phase.
+          try { hideAiPanel(); } catch (_e) {}
+          // If we're already in single-result review (e.g. user clicked Options →
+          // Enhance again on a previous result), preserve _originalPrompt by
+          // calling _reviewSetMode instead of _reviewEnter. Otherwise, this is
+          // a fresh entry — _reviewEnter will snapshot the current prompt.
+          if (_reviewMode) {
+            _reviewSetMode("streaming");
+            // Chaining onto a review that may be an instruct edit's. Clearing
+            // the flag below orphans that review's rollback point, because
+            // Discard gates the thread rollback on the flag — so the
+            // rejected instruction survived Discard and went on steering
+            // every later edit. Roll the thread back NOW, while this result
+            // replaces a prompt those instructions no longer describe, then
+            // re-mark the rollback point at the state we just restored so an
+            // instruct edit chained onto THIS review still has one.
+            // _epeVisionResult does exactly this and says why; runAiAction
+            // did not.
+            if (_ieReviewIsInstruct && _ieThreadSnapshot) {
+              _ieThreadSet(_ieThreadSnapshot);
             }
-            _ieReviewIsInstruct = false;
-            singleActionRow.style.display = "none";
-            // Save and swap the placeholder so the empty textarea doesn't show
-            // "Enter your prompt..." between the click and the first token.
-            // Restored when review mode exits (success, cancel, or error).
-            if (textEl._savedPlaceholder == null) textEl._savedPlaceholder = textEl.placeholder;
-            textEl.placeholder =
-              mode === "expand"     ? "Generating enhanced prompt…" :
-              mode === "invert"     ? "Generating inverted aesthetic…" :
-              mode === "variations" ? "Generating variations…" :
-              "Generating…";
-            // Clear the editor so streamed tokens replace it from scratch.
-            textEl.value = "";
-            updateTokenBadge("");
-            reviewLabel.textContent =
-              mode === "expand"     ? "Expanding…" :
-              mode === "invert"     ? "Inverting aesthetic…" :
-              mode === "variations" ? "Generating variations…" :
-              "Streaming…";
+            _ieThreadSnapshot = _ieThreadGet().slice();
           } else {
-            // (No legacy path remaining — kept for defense in depth.)
-            loadingWrap = showAiLoading(mode);
+            _reviewEnter("streaming");
+            // Mark the rollback point here too. An instruct edit chained
+            // onto this review flips _ieReviewIsInstruct to true, and
+            // Discard then rolled the thread back to whatever stale
+            // snapshot happened to be left over — which could empty the
+            // user's entire accumulated direction.
+            _ieThreadSnapshot = _ieThreadGet().slice();
           }
+          _ieReviewIsInstruct = false;
+          singleActionRow.style.display = "none";
+          // Save and swap the placeholder so the empty textarea doesn't show
+          // "Enter your prompt..." between the click and the first token.
+          // Restored when review mode exits (success, cancel, or error).
+          if (textEl._savedPlaceholder == null) textEl._savedPlaceholder = textEl.placeholder;
+          textEl.placeholder = _mode.placeholder;
+          // Clear the editor so streamed tokens replace it from scratch.
+          textEl.value = "";
+          updateTokenBadge("");
+          reviewLabel.textContent = _mode.busy + "…";
 
           // Abort previous if still running. This run's controller is held
           // locally — see _ieApplyOne: a newer owner of _aiAbort must not be
@@ -6536,31 +6300,15 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _aiAbort = _runCtrl;
           
           try {
-            const rawSystemPrompt = mode === "expand" ? settings.expandPrompt : mode === "invert" ? (settings.invertPrompt || _epeOllama._defaults.invertPrompt) : settings.variationsPrompt;
-            // Substitute aesthetic-pool placeholders ({{PHOTO_EXAMPLES}}, etc.) with
-            // a fresh random subset per call. If the user's prompt has no placeholders,
-            // this is a no-op — the prompt is sent exactly as they wrote it.
-            const baseSystemPrompt = _epeApplyAestheticRotation(rawSystemPrompt, 4, _styleActive);
-            // prepend the active style's addendum (if not Default)
-            // and append slider-driven modifier text. Self-heals if the user's
-            // base prompt already contains a stale or partial addendum block.
-            const systemPrompt = _composeSystemPromptForStyle(baseSystemPrompt);
-            // map current slider values to Ollama options
-            // (temperature, top_p, top_k, num_predict, min_p, seed, repeat_penalty, repeat_last_n).
-            const sliderOpts = _composeOllamaOpts();
-            // Variations emits THREE ~180-word paragraphs — roughly 3x the output of
-            // a single prompt. The Length slider's num_predict cap (200-800) starves
-            // that budget, so the model stops partway through and the 3rd variation
-            // comes back unfinished (or only 2 parse out). Give this mode a floor
-            // sized for all three paragraphs; the slider still sets each one's length
-            // via the system prompt's word target.
-            if (mode === "variations") {
-              sliderOpts.num_predict = Math.max(sliderOpts.num_predict || 0, 2048);
-            }
+            // Substitute aesthetic-pool placeholders ({{PHOTO_EXAMPLES}}, etc.)
+            // with a fresh random subset per call. Only Variations carries any;
+            // on the MOSS instructions this is a no-op.
+            const systemPrompt = _epeApplyAestheticRotation(
+              settings[_mode.promptKey] || _epeOllama._defaults[_mode.promptKey], 4);
             let tokenCount = 0;
-            const raw = await _epeOllama.generate(systemPrompt, promptText, {
+            const raw = await _epeOllama.generate(systemPrompt, _mode.wrap(promptText), {
               signal: _runCtrl.signal,
-              options: sliderOpts,
+              options: { ..._mode.options },
               onRetry: () => {
                 const msg = "Vision model thinking interference, generating retry…";
                 textEl.placeholder = msg;
@@ -6568,62 +6316,42 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               },
               onToken: (partial) => {
                 tokenCount++;
-                if (useReviewMode) {
-                  // Stream directly into textEl. Read-only flag set by _reviewEnter
-                  // means user can't edit during stream, but cursor/scroll still work.
-                  textEl.value = partial;
-                  updateTokenBadge(partial);
-                  textEl.scrollTop = textEl.scrollHeight;
-                  reviewLabel.textContent =
-                    (mode === "expand"     ? "Expanding"            :
-                     mode === "invert"     ? "Inverting aesthetic"  :
-                     mode === "variations" ? "Generating variations":
-                     "Streaming") + `… ${tokenCount} tokens`;
-                } else {
-                  if (loadingWrap._streamPreview) {
-                    loadingWrap._streamPreview.style.display = "block";
-                    loadingWrap._streamPreview.textContent = partial;
-                    loadingWrap._streamPreview.scrollTop = loadingWrap._streamPreview.scrollHeight;
-                  }
-                  if (loadingWrap._statusText) {
-                    loadingWrap._statusText.textContent = (mode === "expand" ? "Expanding" : mode === "invert" ? "Inverting aesthetic" : "Generating") + `... ${tokenCount} tokens`;
-                  }
-                  _aiFloatAutoSize();
-                }
+                // Stream directly into textEl. Read-only flag set by _reviewEnter
+                // means user can't edit during stream, but cursor/scroll still work.
+                textEl.value = partial;
+                updateTokenBadge(partial);
+                textEl.scrollTop = textEl.scrollHeight;
+                reviewLabel.textContent = `${_mode.busy}… ${tokenCount} tokens`;
               }
             });
             
-            if (mode === "expand" || mode === "invert") {
+            if (mode !== "variations") {
               const cleaned = _epeOllama.cleanResponse(raw);
               if (!cleaned) {
                 // Restore original prompt and exit review before surfacing the error.
-                if (useReviewMode) {
-                  const orig = _originalPrompt;
-                  _reviewExit();
-                  if (orig !== null) {
-                    // Same as Discard: the value has to reach the node, or a
-                    // rebuild brings back the result this call failed on.
-                    textEl._epeRestoreValue(orig);
-                    updateTokenBadge(textEl.value);
-                  }
+                const orig = _originalPrompt;
+                _reviewExit();
+                if (orig !== null) {
+                  // Same as Discard: the value has to reach the node, or a
+                  // rebuild brings back the result this call failed on.
+                  textEl._epeRestoreValue(orig);
+                  updateTokenBadge(textEl.value);
                 }
                 showAiError("The model returned an empty response. Try a different model or adjust the system prompt.");
               } else {
-                showExpandResult(cleaned, mode === "invert" ? "🔄 Aesthetic Inversion" : undefined);
+                showExpandResult(cleaned, _mode.resultLabel);
               }
             } else {
               const variations = _epeOllama.parseVariations(raw);
               if (variations.length === 0) {
                 // Restore original prompt and exit review before surfacing the error.
-                if (useReviewMode) {
-                  const orig = _originalPrompt;
-                  _reviewExit();
-                  if (orig !== null) {
-                    // Same as Discard: the value has to reach the node, or a
-                    // rebuild brings back the result this call failed on.
-                    textEl._epeRestoreValue(orig);
-                    updateTokenBadge(textEl.value);
-                  }
+                const orig = _originalPrompt;
+                _reviewExit();
+                if (orig !== null) {
+                  // Same as Discard: the value has to reach the node, or a
+                  // rebuild brings back the result this call failed on.
+                  textEl._epeRestoreValue(orig);
+                  updateTokenBadge(textEl.value);
                 }
                 showAiError("Could not parse variations from the model response. Try a different model or adjust the system prompt.");
               } else {
@@ -6636,16 +6364,14 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               if (_aiAbort === _runCtrl) _aiAbort = null;
               return;
             }
-            // Network/other failure: restore original prompt and exit review (if active)
+            // Network/other failure: restore original prompt and exit review
             // before surfacing the error in the floating panel.
-            if (useReviewMode) {
-              const orig = _originalPrompt;
-              _reviewExit();
-              singleActionRow.style.display = "none";
-              if (orig !== null) {
-                textEl._epeRestoreValue(orig);
-                updateTokenBadge(textEl.value);
-              }
+            const orig = _originalPrompt;
+            _reviewExit();
+            singleActionRow.style.display = "none";
+            if (orig !== null) {
+              textEl._epeRestoreValue(orig);
+              updateTokenBadge(textEl.value);
             }
             showAiError(/thinking/i.test(err.message || "") ? err.message : `Request failed: ${err.message}`);
           }
@@ -6683,15 +6409,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           if (!await _checkOllamaOrWarn()) return;
           runAiAction("expand");
         };
-        aiVariBtn.onclick = async () => {
-          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("variations"); return; }
+        aiCreateBtn.onclick = async () => {
+          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("create"); return; }
           if (!await _checkOllamaOrWarn()) return;
-          runAiAction("variations");
-        };
-        aiInvertBtn.onclick = async () => {
-          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("invert"); return; }
-          if (!await _checkOllamaOrWarn()) return;
-          runAiAction("invert");
+          runAiAction("create");
         };
         
         // --- Row 2 bar ---
@@ -7970,12 +7691,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // cannot unwind the three restores below it either — which is how
               // a bad epe_style used to take the threads and the panel layout
               // down with it.
-              // ONE TRY EACH, not one for the four.
+              // ONE TRY EACH, not one for all.
               //
-              // These read `epe_style` and `epe_ui` out of a shared,
-              // hand-editable workflow file, and this function has the
-              // precedent on record: a workflow-supplied
-              // `epe_style.sliders.__proto__` threw out of _epeStyleRestore
+              // These read their state out of a shared, hand-editable workflow
+              // file, and this function has the precedent on record: a
+              // malformed value threw out of a since-removed style restore
               // into the blanket catch below, so _epeUiRestore never ran and
               // the saved threads and panel layout were dropped on every open
               // of that file. That one site was hardened; its siblings were
@@ -7985,7 +7705,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // on this one's.
               try { if (_epeOwnerNode._epeThreadsRestore) _epeOwnerNode._epeThreadsRestore(); } catch (_e2) {}
               try { if (_epeOwnerNode._epeTabRestore) _epeOwnerNode._epeTabRestore(); } catch (_e2) {}
-              try { if (_epeOwnerNode._epeStyleRestore) _epeOwnerNode._epeStyleRestore(); } catch (_e2) {}
               try { if (_epeOwnerNode._epeUiRestore) _epeOwnerNode._epeUiRestore(); } catch (_e2) {}
               // LAST, once, and only here.
               //
@@ -8508,10 +8227,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // _epeTabRestore.
         //
         // It used to live at the top of _epeUiRestore, which
-        // _epeRefreshFromProps calls THIRD:
+        // _epeRefreshFromProps calls later:
         //
         //     _epeTabRestore();   // ends with _iePersistThreads() in a finally
-        //     _epeStyleRestore();
         //     _epeUiRestore();    // <- the only thing that LOADS the threads
         //
         // On a fresh node `_ieThreads` is still {} when that finally fires, and
@@ -8606,7 +8324,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         let _tuneH = 0;
 
         // Marks whether the active review came from Instruct Edit. Committing an
-        // Enhance / Variations / Inverter result replaces the prompt wholesale,
+        // Enhance / Create / Variations result replaces the prompt wholesale,
         // which makes the existing direction stale — committing an instruct
         // result does not, because the thread is what produced it.
         let _ieReviewIsInstruct = false;
@@ -8818,7 +8536,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         let _ieRunSequence = () => {};
 
         // Shared collapse chevron — points sideways when closed, down when open,
-        // matching the Style tuning header. Used by Instruct Edit sequence cards
+        // Used by Instruct Edit sequence cards
         // and by the Favorites / Snippets cards.
         const _mkChevron = () => {
           const c = document.createElement("span");
@@ -12095,11 +11813,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         };
 
         // ── Tab switching ────────────────────────────────────────────────
-        // Style-tuning + panel state. Declared early: both _epePersistUi and
-        // _epePersistStyle read these, and a `let` read before its declaration
-        // throws (temporal dead zone) — which silently broke persistence.
-        let _styleActive   = "default";
-        let _styleOverride = false;
+        // Panel state. Declared early: _epePersistUi reads these, and a `let`
+        // read before its declaration throws (temporal dead zone) — which
+        // silently broke persistence. _styleOpen is the Wireless targets block;
+        // the name and its `styleOpen` key date from when style tuning shared
+        // it, kept so saved workflows still restore.
         let _styleOpen     = true;
         let _rpActive      = "favorites";
 
@@ -12773,25 +12491,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _libFitRO.observe(bodyWrap);
         } catch (_e) {}
 
-        // ─────────────────────────────────────────────────────────────────
-        // Style strip — UI scaffolding only
-        // ─────────────────────────────────────────────────────────────────
-        // 8 style presets + 6 texture sliders + global Reset. Self-contained
-        // local state; not persisted, not yet wired into runAiAction.
-        // Wiring into AI generation comes in later phases.
-
-        // Inject slider stylesheet once per page. ComfyUI's CSS resets the
-        // native slider appearance, so `accent-color` alone doesn't draw a
-        // visible thumb — we need explicit ::-webkit-slider-thumb /
-        // ::-moz-range-thumb rules, which can't be done inline. The `.edited`
-        // class darkens the thumb + track so off-middle sliders read at a
-        // glance, matching the label and per-slider reset-icon treatment.
-        if (!document.getElementById("epe-style-slider-css")) {
-          const _epeSliderCss = document.createElement("style");
-          _epeSliderCss.id = "epe-style-slider-css";
-          _epeSliderCss.textContent = `
-            /* Flag Words click-to-locate: make the textarea selection clearly
-               visible against the dark theme (browser default is near-invisible). */
+        // Flag Words click-to-locate: make the textarea selection clearly
+        // visible against the dark theme (browser default is near-invisible).
+        if (!document.getElementById("epe-prompt-selection-css")) {
+          const _selCss = document.createElement("style");
+          _selCss.id = "epe-prompt-selection-css";
+          _selCss.textContent = `
             textarea.epe-prompt::selection {
               background: rgba(226,168,75,0.45);
               color: #fff;
@@ -12800,576 +12505,24 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               background: rgba(226,168,75,0.45);
               color: #fff;
             }
-            input.epe-style-slider {
-              flex: 1 !important; min-width: 24px !important;
-              -webkit-appearance: none !important;
-              -moz-appearance: none !important;
-              appearance: none !important;
-              background: transparent !important;
-              height: 14px !important;
-              cursor: pointer !important;
-              margin: 0 !important;
-              padding: 0 !important;
-              outline: none !important;
-              border: none !important;
-              --fill: 50%;
-            }
-            input.epe-style-slider { -webkit-appearance: none !important; appearance: none !important; }
-            input.epe-style-slider::-webkit-slider-runnable-track {
-              height: 2px !important; border-radius: 1px !important; border: none !important;
-              background: linear-gradient(to right, #6db8e8 var(--fill), rgba(109,184,232,0.15) var(--fill)) !important;
-            }
-            input.epe-style-slider::-moz-range-track {
-              height: 2px !important; border-radius: 1px !important; border: none !important;
-              background: rgba(109,184,232,0.15) !important;
-            }
-            input.epe-style-slider::-moz-range-progress {
-              height: 2px !important; border-radius: 1px !important; background: #6db8e8 !important;
-            }
-            input.epe-style-slider::-webkit-slider-thumb {
-              -webkit-appearance: none !important;
-              appearance: none !important;
-              width: 11px !important; height: 11px !important;
-              border-radius: 50% !important;
-              background: #0f141c !important;
-              margin-top: -4.5px !important;
-              cursor: pointer !important;
-              border: 1.5px solid #8cc8f0 !important;
-              transition: border-color 0.12s, transform 0.08s !important;
-            }
-            input.epe-style-slider::-webkit-slider-thumb:hover {
-              border-color: #c2e2f8 !important; transform: scale(1.12) !important;
-            }
-            input.epe-style-slider::-moz-range-thumb {
-              width: 11px !important; height: 11px !important;
-              border-radius: 50% !important;
-              background: #0f141c !important;
-              cursor: pointer !important;
-              border: 1.5px solid #8cc8f0 !important;
-              transition: border-color 0.12s, transform 0.08s !important;
-            }
-            input.epe-style-slider::-moz-range-thumb:hover {
-              border-color: #c2e2f8 !important; transform: scale(1.12) !important;
-            }
-            input.epe-style-slider.edited::-webkit-slider-thumb { border-color: #c2e2f8 !important; }
-            input.epe-style-slider.edited::-moz-range-thumb     { border-color: #c2e2f8 !important; }
-            input.epe-style-slider:focus { outline: none !important; }
           `;
-          document.head.appendChild(_epeSliderCss);
+          document.head.appendChild(_selCss);
         }
 
-        const STYLE_OPTIONS = [
-          { id: "default",        label: "Default" },
-          { id: "midjourney",     label: "Midjourney" },
-          { id: "dalle",          label: "DALL-E" },
-          { id: "gemini",         label: "Gemini" },
-          { id: "meta",           label: "Meta" },
-          { id: "photorealistic", label: "Photorealistic" },
-          { id: "cinematic",      label: "Cinematic" },
-          { id: "anime",          label: "Anime" },
-          { id: "conceptArt",     label: "Concept art" },
-        ];
-
-        const SLIDER_DEFS = [
-          { id: "creativity",  label: "Creativity",       tooltip: "How wild the LLM's word choices are.\nLow: predictable, safe vocabulary.\nHigh: surprising, unexpected words." },
-          { id: "length",      label: "Length / Density", tooltip: "How long and detailed the output prompt is.\nLow: terse, ~50\u2013100 words.\nHigh: expansive, ~260\u2013300 words." },
-          { id: "focus",       label: "Focus",            tooltip: "How tightly the LLM sticks to your subject.\nLow: wanders into related ideas.\nHigh: stays strictly on subject, no tangents." },
-          { id: "variability", label: "Variability",      tooltip: "How much the output changes between runs.\nLow (0\u201310): same result every time (fixed seed).\nHigh: fresh vocabulary on each call." },
-          { id: "boldness",    label: "Boldness",         tooltip: "How dramatic the LLM's stylistic choices are.\nLow: gentle refinements, preserves tone.\nHigh: bold leaps, dramatic stylistic shifts." },
-          { id: "subjectGrip", label: "Subject grip",     tooltip: "How literally the LLM preserves named subjects.\nLow: may metaphorize or transform subjects.\nHigh: keep all named entities exactly as written." },
-        ];
-
-        // ── style addendums + slider→Ollama mapping ───────
-        // Distinctive markers around the prepended block let us self-heal
-        // if the user's customised system prompt has a stale block embedded
-        // or an orphaned start/end marker.
-        const STYLE_ADDENDUM_START = "=====VISUAL STYLE TARGET=====";
-        const STYLE_ADDENDUM_END   = "=====END STYLE TARGET=====";
-
-        // Per-style addendum text. Prepended to the base system prompt to
-        // bias the LLM toward each service's visual signature when generating
-        // image prompts. Default = no addendum.
-        const STYLE_ADDENDUMS = {
-          midjourney:
-"STYLE TARGET: Midjourney's signature look — painterly, atmospheric, dramatically lit, deeply saturated, more beautiful than reality. Favor fine-art and atmosphere vocabulary over clinical camera specs. Example opening: \"A luminous digital painting of <subject>, volumetric golden light breaking through mist...\"",
-
-          dalle:
-"STYLE TARGET: DALL-E 3's signature look — clean, friendly, illustration-leaning, softly lit, vibrant but harmonious, uncluttered staging. Example opening: \"A polished storybook illustration of <subject>, soft directional light and warm harmonious color...\"",
-
-          gemini:
-"STYLE TARGET: Imagen's signature look — clean photographic realism, natural plausible light, neutral color, sharp focus, literal framing. Example opening: \"A sharp documentary photograph of <subject> in natural daylight...\"",
-
-          meta:
-"STYLE TARGET: Meta Imagine's signature look — cinematic but grounded, warm golden-hour light, gentle bokeh, natural texture, softly dreamy. Example opening: \"A warm golden-hour photograph of <subject>, soft directional light and gentle background blur...\"",
-
-          photorealistic:
-"STYLE TARGET: strict photographic realism — a real photograph on real equipment. Lead with lens, aperture, film stock or sensor character, and lighting setup. Include skin texture, fabric grain, surface imperfections, real-world physics. Example opening: \"An 85mm f/1.8 portrait of <subject> on Kodak Portra 400, Rembrandt key light...\"",
-
-          cinematic:
-"STYLE TARGET: cinematic film grammar — anamorphic lens character, graded palettes, motivated lighting, intentional framing, film grain. Reference cinematographers where evocative. Example opening: \"An anamorphic film still of <subject>, teal-orange grade, motivated practicals in the background...\"",
-
-          anime:
-"STYLE TARGET: anime and stylized Japanese illustration — cel-shaded surfaces, clean line work, expressive character design. Reference studios where apt (Ghibli nature, KyoAni character detail, Madhouse action). Example opening: \"A cel-shaded anime key visual of <subject>, clean line art and gradient dusk sky...\"",
-
-          conceptArt:
-"STYLE TARGET: production concept art — loose exploratory painting, strong silhouette, mood-board energy, unfinished edges. Reference concept artists where helpful (Syd Mead tech, Frazetta power). Example opening: \"A loose digital concept painting of <subject>, strong silhouette against a glowing sky, visible brushwork...\"",
-        };
-
-        // Per-style recommended slider defaults (0-100). Picking a style snaps
-        // all 6 sliders to these values, then user can tweak from there.
-        const STYLE_SLIDER_DEFAULTS = {
-          default:        { creativity: 50, length: 50, focus: 50, variability: 50, boldness: 50, subjectGrip: 50 },
-          midjourney:     { creativity: 70, length: 70, focus: 40, variability: 60, boldness: 70, subjectGrip: 40 },
-          dalle:          { creativity: 55, length: 55, focus: 60, variability: 50, boldness: 45, subjectGrip: 60 },
-          gemini:         { creativity: 40, length: 50, focus: 70, variability: 45, boldness: 30, subjectGrip: 75 },
-          meta:           { creativity: 50, length: 60, focus: 60, variability: 50, boldness: 45, subjectGrip: 60 },
-          photorealistic: { creativity: 35, length: 65, focus: 75, variability: 40, boldness: 25, subjectGrip: 80 },
-          cinematic:      { creativity: 65, length: 70, focus: 50, variability: 55, boldness: 65, subjectGrip: 55 },
-          anime:          { creativity: 65, length: 55, focus: 60, variability: 60, boldness: 60, subjectGrip: 65 },
-          conceptArt:     { creativity: 80, length: 70, focus: 40, variability: 70, boldness: 80, subjectGrip: 30 },
-        };
-
-        // Strip any existing style addendum block from a system prompt. Handles
-        // four cases: both markers present, only start, only end (header
-        // accidentally removed by user), or neither.
-        const _stripStyleAddendum = (text) => {
-          if (!text) return text;
-          const startIdx = text.indexOf(STYLE_ADDENDUM_START);
-          const endIdx   = text.indexOf(STYLE_ADDENDUM_END);
-          if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-            return (text.substring(0, startIdx) + text.substring(endIdx + STYLE_ADDENDUM_END.length)).trim();
-          } else if (startIdx !== -1) {
-            return text.substring(0, startIdx).trim();
-          } else if (endIdx !== -1) {
-            return text.substring(endIdx + STYLE_ADDENDUM_END.length).trim();
-          }
-          return text;
-        };
-
-        // Build slider-driven modifier text. Only sliders away from their
-        // neutral middle generate text; mid-range sliders contribute nothing.
-        const _composeSliderModifiers = () => {
-          const mods = [];
-          const len = _sliderValues.length;
-          if      (len <= 25) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: keep the output terse, roughly 50\u2013100 words.");
-          else if (len <= 49) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: around 100\u2013160 words.");
-          else if (len >= 76) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: richly detailed, 260\u2013300 words.");
-          else if (len >= 51) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: expansive, around 200\u2013260 words.");
-
-          const foc = _sliderValues.focus;
-          if      (foc <= 30) mods.push("Feel free to explore tangential ideas related to the subject.");
-          else if (foc >= 70) mods.push("Stay tightly focused on the subject as given. Do not wander into related ideas.");
-
-          const bld = _sliderValues.boldness;
-          if      (bld <= 25) mods.push("Make gentle, refined changes. Preserve the existing tone.");
-          else if (bld >= 75) mods.push("Make bold, dramatic stylistic choices where they enhance the result.");
-
-          const sg = _sliderValues.subjectGrip;
-          if      (sg <= 30) mods.push("SUBJECT FIDELITY OVERRIDE — this unlocks the LOCKED layer above: named subjects are no longer word-for-word, and you may metaphorize or transform them if the result is more evocative. The invention quota still applies.");
-          else if (sg >= 70) mods.push("SUBJECT FIDELITY — the LOCKED layer is absolute: named subjects, counts, locations and entities appear exactly as the user wrote them, no substitutions and no synonyms. This tightens the LOCKED layer only — everything outside it is still yours to reword freshly, and the invention quota still applies.");
-
-          return mods.join("\n");
-        };
-
-        // Compose final system prompt:
-        //   1. Strip any stale addendum block from the base prompt
-        //   2. Prepend the active style's addendum (skipped for Default)
-        //   3. Append slider-driven modifier text (skipped if none apply)
-        // Own keys only, and only strings. `_styleActive` comes from
-        // node.properties — a shared, hand-editable file — and STYLE_ADDENDUMS
-        // is a plain object literal, so "constructor" returned Object's
-        // constructor: truthy, and "function Object() { [native code] }" was
-        // prepended to every system prompt inside a STYLE TARGET block while
-        // the UI still read "Default". "toString", "valueOf" and "__proto__"
-        // do the same.
-        const _styleAddendum = (id) =>
-          (typeof id === "string" &&
-           Object.prototype.hasOwnProperty.call(STYLE_ADDENDUMS, id) &&
-           typeof STYLE_ADDENDUMS[id] === "string") ? STYLE_ADDENDUMS[id] : "";
-
-        const _composeSystemPromptForStyle = (basePrompt) => {
-          const cleaned = _stripStyleAddendum(basePrompt) || "";
-          let result = cleaned;
-          const _add = _styleAddendum(_styleActive);
-          if (_styleActive !== "default" && _add) {
-            const block = STYLE_ADDENDUM_START + "\n" + _add + "\n" + STYLE_ADDENDUM_END;
-            result = block + "\n\n" + cleaned;
-          }
-          // Unknown style id (another build, hand-edited workflow): no
-          // STYLE TARGET block was written above, so the OVERRIDE paragraph
-          // must not go out referencing one.
-          if (_styleOverride && _styleActive !== "default" && _add) {
-            result = result + "\n\nAESTHETIC OVERRIDE — the STYLE TARGET above REPLACES the source's aesthetic. This relaxes SUBJECT FIDELITY for aesthetic language only: discard the source's rendering style, medium, lighting, and global color grade, and re-render the scene fully in the style target. PRESERVE unchanged: subjects, counts, poses, actions, scene layout, and named objects with their identity colors — a red bicycle stays red, expressed in the target style's idiom.";
-          }
-          const mods = _composeSliderModifiers();
-          if (mods) result = result + "\n\n" + mods;
-          return result;
-        };
-
-        // Map current slider values to an Ollama options object. Phase 4 mapping:
-        // each slider owns exactly one sampling lever, so no slider can silently
-        // cancel part of another. Neutral (50) sits close to Ollama's own stock
-        // sampling rather than well below it.
-        //   creativity → temperature (0.55–1.20)   50 → 0.875
-        //   length     → num_predict (200–800)
-        //   focus      → top_p (0.98–0.78), top_k (100–40)   50 → 0.88 / 70
-        //   variability→ repeat_penalty (1.00–1.15), repeat_last_n,
-        //                seed (fixed 42 at <=10, else random)
-        //   boldness   → min_p (0.06–0.00)   50 → 0.03
-        //   subjectGrip→ system prompt modifier only (no sampling param)
-        //
-        // Phase 3 sent presence_penalty, which is not an Ollama parameter — it was
-        // silently discarded, leaving Variability inert apart from the seed pin.
-        // repeat_penalty / repeat_last_n are the supported repetition controls.
-        // Phase 3 also took top_p as min(creativity term, focus term); at Focus >= 50
-        // the focus term always won, so Creativity's top_p contribution never applied.
-        // Focus now owns top_p outright.
-        const _composeOllamaOpts = () => {
-          const cr = _sliderValues.creativity;
-          const ln = _sliderValues.length;
-          const fc = _sliderValues.focus;
-          const vb = _sliderValues.variability;
-          const bd = _sliderValues.boldness;
-
-          const temperature = +(0.55 + (cr / 100) * 0.65).toFixed(3);
-          const top_p = +(0.98 - (fc / 100) * 0.20).toFixed(3);
-          const top_k = Math.round(100 - (fc / 100) * 60);
-          const num_predict = Math.round(200 + (ln / 100) * 600);
-          const seed = (vb <= 10) ? 42 : -1;
-          const repeat_penalty = +(1.00 + (vb / 100) * 0.15).toFixed(3);
-          const repeat_last_n = vb > 50 ? 256 : 64;
-          const min_p = +(0.06 - (bd / 100) * 0.06).toFixed(3);
-
-          return { temperature, top_p, top_k, num_predict, min_p, seed,
-                   repeat_penalty, repeat_last_n };
-        };
-        // ─────────────────────────────────────────────────────────────────
-
-        // Phase 1 state — local only, not persisted.
-        const _sliderValues = {};
-        SLIDER_DEFS.forEach(d => { _sliderValues[d.id] = 50; });
-
-        // Persist style tuning (style, override, sliders) into node.properties so
-        // it survives refresh/restart like the prompt does.
-        const _epePersistStyle = () => {
-          if (!_epeOwnerNode) return;
-          if (!_epeOwnerNode.properties) _epeOwnerNode.properties = {};
-          try {
-            _epeOwnerNode.properties.epe_style = {
-              style: _styleActive,
-              override: _styleOverride,
-              sliders: { ..._sliderValues },
-            };
-          } catch (_e) {}
-        };
-
-        // Keep the vision backend informed of the active style + safe sliders
-        // (length, focus). Creativity/boldness/subject-grip are intentionally
-        // NOT sent — they invite hallucination in faithful captioning.
-        // Also claims the vision singleton for THIS editor. It is called from
-        // the style-strip handlers as before, and now immediately before every
-        // vision run as well — without that, the bridge was whatever the last
-        // node whose strip was touched had left behind, and a second EPE node
-        // in the graph silently captioned in the wrong style.
+        // Claim the vision singleton for THIS editor. Called immediately before
+        // every vision run, so results land in the node that asked. The bridge
+        // carries the backend's neutral style values; the controls that used to
+        // change them are gone.
         const _syncVisionStyleBridge = () => {
           try {
             _epeOllamaVision.claim(WIN_ID, {
-              style: _styleActive,
-              lengthSlider: _sliderValues.length,
-              focusSlider: _sliderValues.focus,
-              styleOverride: (typeof _styleOverride !== "undefined") ? _styleOverride : false,
+              style: "default", lengthSlider: 50, focusSlider: 50, styleOverride: false,
             });
           } catch (_e) {}
         };
 
-        // Strip layout: dropdown | reset button | 2×3 slider grid.
-        // The dashed border-bottom separates the strip (config) from
-        // the toolbar (run) inside the aiZone.
-        const styleStrip = document.createElement("div");
-        styleStrip.style.cssText = `
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          padding: 10px 12px;
-        `;
-        const styleCtrlRow = document.createElement("div");
-        styleCtrlRow.style.cssText = "display:flex;gap:10px;align-items:stretch;";
-
-        // ── Style dropdown ──
-        const styleDdWrap = document.createElement("div");
-        styleDdWrap.style.cssText = `
-          position: relative;
-          display: flex;
-          flex-direction: column;
-          justify-content: center;
-          gap: 3px;
-          padding: 8px 12px;
-          min-width: 130px;
-          background: #1c2431;
-          border: 1px solid #31415a;
-          border-radius: 4px;
-          cursor: pointer;
-          user-select: none;
-          transition: border-color 0.12s;
-        `;
-        styleDdWrap.onmouseenter = () => { styleDdWrap.style.borderColor = "#5b6b7e"; };
-        styleDdWrap.onmouseleave = () => { styleDdWrap.style.borderColor = "#31415a"; };
-
-        const styleDdLabel = document.createElement("span");
-        styleDdLabel.textContent = "Style";
-        styleDdLabel.style.cssText = "font-size: 10px; color: #7a8a9c;";
-
-        const styleDdValueRow = document.createElement("span");
-        styleDdValueRow.style.cssText = "display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;";
-
-        const styleDdValueText = document.createElement("span");
-        styleDdValueText.textContent = "Default";
-
-        const styleDdChevron = document.createElement("span");
-        styleDdChevron.style.cssText = "display: inline-block; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor;";
-
-        styleDdValueRow.appendChild(styleDdValueText);
-        styleDdValueRow.appendChild(styleDdChevron);
-        styleDdWrap.appendChild(styleDdLabel);
-        styleDdWrap.appendChild(styleDdValueRow);
-
-        const _updateStyleVisual = () => {
-          const opt = STYLE_OPTIONS.find(o => o.id === _styleActive);
-          styleDdValueText.textContent = opt ? opt.label : "Default";
-          if (_styleActive === "default") {
-            styleDdValueRow.style.color = "#7a8a9c";
-            styleDdValueRow.style.fontStyle = "italic";
-          } else {
-            styleDdValueRow.style.color = "#d4dfea";
-            styleDdValueRow.style.fontStyle = "normal";
-          }
-        };
-        _updateStyleVisual();
-
-        // Menu — mounted to document.body with position:fixed so it escapes
-        // any overflow:hidden / clip-path ancestor.
-        let _styleMenu = null;
-        const _closeStyleMenu = () => {
-          if (_styleMenu && _styleMenu.parentNode) _styleMenu.parentNode.removeChild(_styleMenu);
-          _styleMenu = null;
-          document.removeEventListener("mousedown", _onStyleDocClick, true);
-        };
-        const _onStyleDocClick = (e) => {
-          if (_styleMenu && _styleMenu.contains(e.target)) return;
-          if (styleDdWrap.contains(e.target)) return;
-          _closeStyleMenu();
-        };
-        const _openStyleMenu = () => {
-          _styleMenu = document.createElement("div");
-          _styleMenu.style.cssText = `
-            position: fixed;
-            background: #1c2431;
-            border: 1px solid #31415a;
-            border-radius: 4px;
-            padding: 3px;
-            min-width: 180px;
-            z-index: 999999;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.6);
-          `;
-          STYLE_OPTIONS.forEach(opt => {
-            const item = document.createElement("div");
-            item.textContent = opt.label;
-            const isActive = (opt.id === _styleActive);
-            item.style.cssText = `padding: 5px 9px; font-size: 12px; color: ${isActive ? "#d4dfea" : "#9aaaba"}; cursor: pointer; border-radius: 3px;`;
-            if (isActive) item.style.background = "#353535";
-            item.onmouseenter = () => { if (!isActive) item.style.background = "#24303f"; };
-            item.onmouseleave = () => { if (!isActive) item.style.background = "transparent"; };
-            item.onclick = () => {
-              _styleActive = opt.id;
-              _updateStyleVisual();
-              // snap all 6 sliders to this style's recommended
-              // defaults. Existing slider edits are overridden.
-              _applyStylePresetToSliders(opt.id);
-              try { _updateOvrVisual(); } catch (_e) {}
-              _syncVisionStyleBridge();
-              _epePersistStyle();
-              _closeStyleMenu();
-            };
-            _styleMenu.appendChild(item);
-          });
-          document.body.appendChild(_styleMenu);
-          const r = styleDdWrap.getBoundingClientRect();
-          _styleMenu.style.left = r.left + "px";
-          _styleMenu.style.top  = (r.bottom + 2) + "px";
-          document.addEventListener("mousedown", _onStyleDocClick, true);
-        };
-        styleDdWrap.onclick = (ev) => {
-          ev.stopPropagation();
-          if (_styleMenu) _closeStyleMenu(); else _openStyleMenu();
-        };
-
-        // ── 6-slider grid ──
-        const sliderGrid = document.createElement("div");
-        sliderGrid.style.cssText = `display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 18px; width: 100%; box-sizing: border-box;`;
-
-        const sliderEls = {}; // id -> { wrap, label, input, resetIcon, _applyEditedVisual }
-
-        SLIDER_DEFS.forEach(def => {
-          const wrap = document.createElement("div");
-          wrap.style.cssText = "display: flex; flex-direction: column; gap: 3px; min-width: 0;";
-          if (def.tooltip) wrap.title = def.tooltip;
-
-          // Label row: label on left, value readout on right.
-          // Tabular-nums prevents the value from jittering as digits change.
-          const labelRow = document.createElement("div");
-          labelRow.style.cssText = "display: flex; align-items: baseline; gap: 8px; min-width: 0;";
-
-          const label = document.createElement("span");
-          label.textContent = def.label;
-          label.style.cssText = "font-size: 11px; color: #9aaaba; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; transition: color 0.12s;";
-
-          const valueDisplay = document.createElement("span");
-          valueDisplay.textContent = "50";
-          valueDisplay.style.cssText = "font-size: 11px; color: #5b6b7e; flex-shrink: 0; min-width: 18px; text-align: right; font-variant-numeric: tabular-nums; transition: color 0.12s;";
-
-          labelRow.appendChild(label);
-          labelRow.appendChild(valueDisplay);
-
-          const row = document.createElement("div");
-          row.style.cssText = "display: flex; align-items: center; gap: 6px;";
-
-          const input = document.createElement("input");
-          input.type = "range";
-          input.min = "0";
-          input.max = "100";
-          input.step = "1";
-          input.value = "50";
-          // class is styled by the injected stylesheet above; flex/min-width
-          // here are layout-only so each slider stretches inside its grid column.
-          input.className = "epe-style-slider";
-          // layout handled by stylesheet rule (inline cssText would override appearance in Chrome)
-
-          const resetIcon = document.createElement("span");
-          resetIcon.textContent = "↻";
-          resetIcon.title = "Reset " + def.label;
-          resetIcon.style.cssText = "font-size: 11px; color: #4e5c6e; cursor: pointer; padding: 2px 4px; opacity: 0.25; transition: opacity 0.12s, color 0.12s; flex-shrink: 0; user-select: none; line-height: 1;";
-
-          row.appendChild(input);
-          row.appendChild(resetIcon);
-          wrap.appendChild(labelRow);
-          wrap.appendChild(row);
-          sliderGrid.appendChild(wrap);
-
-          const _applyEditedVisual = () => {
-            const val = parseInt(input.value, 10);
-            const isEdited = (val !== 50);
-            // Keep the numeric readout in sync with the current value.
-            valueDisplay.textContent = String(val);
-            // Fill the track up to the thumb (webkit gradient var).
-            {
-              const _min = parseFloat(input.min || "0"), _max = parseFloat(input.max || "100");
-              const _pct = (val - _min) / (_max - _min);
-              // Thumb is 11px; usable track is inset by half a thumb each side.
-              input.style.setProperty("--fill", "calc(" + (_pct*100) + "% + " + (5.5 - _pct*11) + "px)", "important");
-            }
-            if (isEdited) {
-              label.style.color = "#d4dfea";
-              label.style.fontWeight = "500";
-              valueDisplay.style.color = "#d4dfea";
-              input.classList.add("edited");
-              resetIcon.style.opacity = "1";
-              resetIcon.style.color = "#9aaaba";
-            } else {
-              label.style.color = "#9aaaba";
-              label.style.fontWeight = "400";
-              valueDisplay.style.color = "#5b6b7e";
-              input.classList.remove("edited");
-              resetIcon.style.opacity = "0.25";
-              resetIcon.style.color = "#4e5c6e";
-            }
-          };
-
-          input.oninput = () => {
-            _sliderValues[def.id] = parseInt(input.value, 10);
-            _syncVisionStyleBridge();
-            _applyEditedVisual();
-            _epePersistStyle();
-          };
-
-          resetIcon.onclick = () => {
-            input.value = "50";
-            _sliderValues[def.id] = 50;
-            _syncVisionStyleBridge();
-            _applyEditedVisual();
-            _epePersistStyle();
-          };
-
-          sliderEls[def.id] = { wrap, label, input, resetIcon, _applyEditedVisual };
-        });
-
-        // shared helper for snapping sliders to a style's
-        // recommended defaults. Used by both the dropdown-pick handler and
-        // the main Reset button (Reset = snap to "default" preset).
-        const _applyStylePresetToSliders = (styleId) => {
-          // Same reason as _EPE_STYLE_POOL_RULES: a bare index on a
-          // prototype key returns a function, which is truthy, so the
-          // `|| .default` fallback never fired and Object.keys() of it is
-          // empty — the sliders simply did not move and nothing said why.
-          const preset = Object.prototype.hasOwnProperty.call(STYLE_SLIDER_DEFAULTS, styleId)
-            ? STYLE_SLIDER_DEFAULTS[styleId] : STYLE_SLIDER_DEFAULTS.default;
-          Object.keys(preset).forEach(sliderId => {
-            const el = sliderEls[sliderId];
-            if (!el) return;
-            el.input.value = String(preset[sliderId]);
-            _sliderValues[sliderId] = preset[sliderId];
-            el._applyEditedVisual();
-          });
-        };
-
-        // ── Aesthetic override toggle ──
-        const styleOvrWrap = document.createElement("div");
-        styleOvrWrap.title =
-          "Override source aesthetic\n\n" +
-          "OFF: aesthetics the prompt already describes (grayscale, airbrush, lighting, etc.) are preserved — the style only fills gaps.\n\n" +
-          "ON: the selected style REPLACES the prompt's rendering style, medium, lighting, and color grade. Subjects, counts, poses, actions, scene layout, and named object colors (a red bicycle stays red) are kept.\n\n" +
-          "Disabled when Style is Default.";
-        styleOvrWrap.style.cssText = `
-          display: flex;
-          flex-direction: column;
-          justify-content: center;
-          gap: 3px;
-          padding: 8px 12px;
-          background: #1c2431;
-          border: 1px solid #31415a;
-          border-radius: 4px;
-          cursor: pointer;
-          user-select: none;
-          transition: border-color 0.12s, opacity 0.12s;
-        `;
-        const styleOvrLabel = document.createElement("span");
-        styleOvrLabel.textContent = "Override";
-        styleOvrLabel.style.cssText = "font-size: 10px; color: #7a8a9c;";
-        const styleOvrState = document.createElement("span");
-        styleOvrState.style.cssText = "font-size: 12px; font-weight: 500;";
-        styleOvrWrap.appendChild(styleOvrLabel);
-        styleOvrWrap.appendChild(styleOvrState);
-        const _updateOvrVisual = () => {
-          const enabled = _styleActive !== "default";
-          styleOvrWrap.style.opacity = enabled ? "1" : "0.4";
-          styleOvrWrap.style.cursor = enabled ? "pointer" : "not-allowed";
-          styleOvrState.textContent = _styleOverride ? "On" : "Off";
-          styleOvrState.style.color = (_styleOverride && enabled) ? "#6db8e8" : "#8a9aac";
-          styleOvrWrap.style.borderColor = (_styleOverride && enabled) ? "#3a6a8e" : "#31415a";
-        };
-        styleOvrWrap.onmouseenter = () => { if (_styleActive !== "default") styleOvrWrap.style.borderColor = "#5b6b7e"; };
-        styleOvrWrap.onmouseleave = () => { _updateOvrVisual(); };
-        styleOvrWrap.onclick = () => {
-          if (_styleActive === "default") return;
-          _styleOverride = !_styleOverride;
-          _updateOvrVisual();
-          _syncVisionStyleBridge();
-          _epePersistStyle();
-        };
-        _updateOvrVisual();
-
-        // Restore hook — repaint style/override/sliders from saved properties.
         if (_epeOwnerNode) {
-          // Restore panel tab + style section open/closed.
+          // Restore panel tab + targets block open/closed.
           _epeOwnerNode._epeUiRestore = () => {
             // The Instruct-Edit thread load used to be here. It is
             // _epeThreadsRestore now, called BEFORE _epeTabRestore — see the
@@ -13379,7 +12532,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             // Everything below runs silent: restoring saved layout must not
             // write epe_ui back and dirty a workflow the user only opened.
             if (ui.tab && rpTabEls[ui.tab]) _setRpTab(ui.tab, {silent:true});
-            // Tuning block: restore its height first, then its open state, so
+            // Targets block: restore its height first, then its open state, so
             // reopening lands on the height this node was saved at.
             if (typeof ui.tuneHeight === "number" && ui.tuneHeight > 40 && ui.tuneHeight <= 1200) {
               _tuneH = ui.tuneHeight;
@@ -13397,116 +12550,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             if (ui.railCollapsed) _railApply(0, true);
             _publishLibW();   // so the node's min width is right from the first frame
           };
-
-          _epeOwnerNode._epeStyleRestore = () => {
-            const st = (_epeOwnerNode.properties || {}).epe_style;
-            if (!st) return;
-            // epe_style rides in node.properties — a shared, hand-editable
-            // file. `st.style` went straight into the payload posted to
-            // /epe/ollama/generate-image, where a list or dict raises
-            // "unhashable type" out of _EPE_STYLE_POOL_RULES.get() and every
-            // caption came back HTTP 500 until the node was rebuilt. Accept
-            // only an id this build actually offers; anything else is Default.
-            _styleActive = (typeof st.style === "string" &&
-                            STYLE_OPTIONS.some(o => o.id === st.style))
-                           ? st.style : "default";
-            _styleOverride = !!st.override;
-            if (st.sliders) {
-              Object.keys(st.sliders).forEach(id => {
-                // hasOwnProperty, because sliderEls is a plain object literal
-                // and epe_style comes out of a workflow file via JSON.parse —
-                // which makes "__proto__" an OWN key, so Object.keys hands it
-                // over. `sliderEls["__proto__"]` is Object.prototype: truthy,
-                // so the `if (!el)` guard passed, and `el.input.value` threw.
-                // That throw unwound _epeStyleRestore into
-                // _epeRefreshFromProps's blanket catch, so _epeUiRestore never
-                // ran and the saved Instruct Edit threads and panel layout
-                // were silently dropped on every open of that file.
-                if (!Object.prototype.hasOwnProperty.call(sliderEls, id)) return;
-                const el = sliderEls[id];
-                if (!el || !el.input) return;
-                // Clamp: a value carried in from another build (or a
-                // hand-edited workflow) fed the sampling math directly and
-                // could produce a negative top_p / min_p.
-                const v = Number(st.sliders[id]);
-                if (!Number.isFinite(v)) return;
-                const c = Math.max(0, Math.min(100, v));
-                _sliderValues[id] = c;
-                el.input.value = String(c);
-                el._applyEditedVisual();
-              });
-            }
-            _updateStyleVisual();
-            try { _updateOvrVisual(); } catch (_e) {}
-            _syncVisionStyleBridge();
-          };
         }
-
-        styleCtrlRow.appendChild(styleDdWrap);
-        styleCtrlRow.appendChild(styleOvrWrap);
-        styleStrip.appendChild(styleCtrlRow);
-        styleStrip.appendChild(sliderGrid);
-
-        // ── collapsible Style tuning section under the editor ──
-        const styleSection = document.createElement("div");
-        styleSection.style.cssText =
-          "flex-shrink:0;background:rgba(109,184,232,0.04);" +
-          "border-top:1px solid rgba(109,184,232,0.14);";
-        const styleHdr = document.createElement("div");
-        // No longer a toggle: the divider above the block owns collapse now, the
-        // same way the Library divider owns the Library column. Cursor stays
-        // default so the bar doesn't advertise a click it no longer handles.
-        styleHdr.style.cssText =
-          "display:flex;align-items:center;gap:8px;padding:8px 12px;user-select:none;" +
-          "background:rgba(109,184,232,0.08);border:1px solid rgba(109,184,232,0.2);border-radius:8px;";
-        const styleHdrLabel = document.createElement("span");
-        styleHdrLabel.textContent = "Style tuning";
-        styleHdrLabel.style.cssText = "font-size:10px;color:#8ba5be;";
-        const styleHdrState = document.createElement("span");
-        styleHdrState.style.cssText = "font-size:10px;color:#6d849a;margin-left:auto;";
-        const styleHdrToggle = document.createElement("span");
-        styleHdrToggle.style.cssText = "font-size:9px;color:#5f7a92;";
-        styleHdr.appendChild(styleHdrLabel);
-        styleHdr.appendChild(styleHdrToggle);
-        // Compact chips: restyle the Style dropdown / Override boxes into
-        // single-line chips and pull them into the header row (mockup match).
-        styleDdWrap.style.cssText =
-          "position:relative;display:flex;align-items:center;gap:6px;padding:4px 12px;" +
-          "background:rgba(109,184,232,0.08);border:1px solid rgba(109,184,232,0.25);" +
-          "border-radius:6px;cursor:pointer;user-select:none;font-size:11px;color:#dcebf7;";
-        styleDdLabel.style.display = "none";
-        styleOvrWrap.style.cssText =
-          "display:flex;align-items:center;gap:5px;padding:4px 12px;" +
-          "background:rgba(109,184,232,0.08);border:1px solid rgba(109,184,232,0.25);" +
-          "border-radius:6px;cursor:pointer;user-select:none;font-size:11px;";
-        styleOvrLabel.style.cssText = "font-size:11px;color:#8ba5be;";
-        styleOvrState.style.cssText = "font-size:11px;font-weight:500;";
-        [styleDdWrap, styleOvrWrap].forEach(el =>
-          el.addEventListener("click", (e) => e.stopPropagation()));
-        styleHdr.appendChild(styleDdWrap);
-        styleHdr.appendChild(styleOvrWrap);
-        styleCtrlRow.style.display = "none";
-        styleHdr.appendChild(styleHdrState);
-        const styleHint = document.createElement("div");
-        styleHint.textContent =
-          "Override Off: the style only fills gaps your prompt leaves open.\n" +
-          "Override On: the style replaces your prompt's look — subjects, poses, and scene stay.";
-        styleHint.style.cssText = "font-size:10px;color:#6d849a;line-height:1.6;padding:0 12px 6px;white-space:pre-line;";
-        const styleBody = document.createElement("div");
-        styleBody.appendChild(styleHint);
-        styleBody.appendChild(styleStrip);
-        styleSection.appendChild(styleHdr);
-        styleSection.appendChild(styleBody);
-        const _updateStyleHdrState = () => {
-          styleHdrToggle.textContent = "";
-          styleHdrState.textContent = _styleOpen ? "" :
-            (STYLE_OPTIONS.find(o => o.id === _styleActive)?.label || "Default") +
-            (_styleOverride ? " · Override on" : "");
-        };
-        // styleBody is always shown; hiding is done by collapsing the whole
-        // tuning block (style tuning + wireless targets) from its divider.
-        styleBody.style.display = "";
-        _updateStyleHdrState();
         // ══ editor toolbar ═══════════════════════════════════
         // Shared popover helpers (scoped to this editor instance)
         let _epeOpenPop = null;
@@ -15277,7 +14321,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // The input is a wrapping textarea that grows with the instruction, and
           // the whole operation runs through the shared review machinery so it
           // gets Cancel / Discard / the original-prompt strip / follow-up actions
-          // exactly like Enhance, Variations and Inverter.
+          // exactly like Enhance, Create Prompt and Variations.
           const ieRow = document.createElement("div");
           ieRow.style.cssText =
             "display:flex;gap:6px;align-items:flex-end;flex-shrink:0;margin:-1px -1px 0;" +
@@ -15640,37 +14684,27 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         })();
         // ════════════════════════════════════════════════════════════════════
 
-        // ── Tuning block — Style tuning + Wireless targets as ONE unit ──────
-        // Previously these were two independent siblings and only Style tuning
-        // could be hidden, which left the wireless chips stranded on their own.
-        // They now share a wrapper whose height is driven by the divider above
-        // it, so one gesture clears both and the editor takes back the space.
+        // ── Wireless targets block ──────────────────────────────────────────
+        // Its height is driven by the divider above it, so one gesture folds it
+        // away and the editor takes back the space.
         const tuneWrap = document.createElement("div");
         // overflow hidden here; btnRow below carries the scroll — when the block is dragged shorter than
         // its content the wireless "+ Add target" button would otherwise be
         // clipped with no way to reach it.
         tuneWrap.style.cssText =
           "display:flex;flex-direction:column;flex:0 0 auto;min-height:0;overflow:hidden;";
-        tuneWrap.appendChild(styleSection);
         tuneWrap.appendChild(btnRow);       // btnRow === the wireless-targets footer
 
-        // The two halves are sized explicitly rather than left to flex, because
-        // flex shrinks every shrinkable child at once and what is wanted here is
-        // strict priority: the sliders give up all of their height first, and
-        // only once they are gone does the wireless section start to close.
-        styleSection.style.boxSizing = "border-box";
-        styleSection.style.overflow  = "hidden";
-        styleSection.style.flex      = "0 0 auto";
         btnRow.style.boxSizing   = "border-box";
         btnRow.style.overflowX   = "hidden";
         btnRow.style.overflowY   = "auto";   // squeezed targets stay reachable
         btnRow.style.flex        = "0 0 auto";
 
         const TUNE_DEFAULT_H = 200;
-        // Natural heights of each half. Measuring forces layout, so these are
+        // Natural height of the content. Measuring forces layout, so it is
         // cached and refreshed at the start of a drag / on expand rather than on
         // every pointermove.
-        let _tuneNatS = 0, _tuneNatF = 0;
+        let _tuneNatF = 0;
         const _sectionNatural = (el) => {
           const _h = el.style.height, _o = el.style.overflow;
           el.style.height = "auto"; el.style.overflow = "visible";
@@ -15681,12 +14715,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         const _tuneMeasure = () => {
           const _d = tuneWrap.style.display, _wh = tuneWrap.style.height;
           tuneWrap.style.display = "flex"; tuneWrap.style.height = "auto";
-          _tuneNatS = _sectionNatural(styleSection);
           _tuneNatF = _sectionNatural(btnRow);
           tuneWrap.style.display = _d; tuneWrap.style.height = _wh;
-          return _tuneNatS + _tuneNatF;
+          return _tuneNatF;
         };
-        const _tuneNatural = () => (_tuneNatS + _tuneNatF) || _tuneMeasure() || TUNE_DEFAULT_H;
+        const _tuneNatural = () => _tuneNatF || _tuneMeasure() || TUNE_DEFAULT_H;
         // Never let the block squeeze the editor below a usable height.
         const _tuneMax = () => Math.max(80, (leftPane.clientHeight || 0) - 160);
 
@@ -15726,25 +14759,18 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _styleOpen = open;
           tuneWrap.style.display = open ? "flex" : "none";
           if (open) {
-            if (!_tuneNatS && !_tuneNatF) _tuneMeasure();
+            if (!_tuneNatF) _tuneMeasure();
             // Cap at the content height — dragging taller than the block needs
             // would only add dead space under the wireless chips.
             const hh = Math.max(0, Math.min(Math.min(_tuneMax(), _tuneNatural()), h));
-            // Wireless is served first, so it keeps its full height until the
-            // sliders above it have completely closed; only then does it start
-            // to shrink. That is the whole point of the split.
-            const fH = Math.min(_tuneNatF, hh);
-            const sH = Math.max(0, hh - fH);
-            styleSection.style.height = sH + "px";
-            btnRow.style.height       = fH + "px";
+            btnRow.style.height       = hh + "px";
             tuneWrap.style.height     = hh + "px";
             _tuneH = hh;
           }
           tuneHandle.textContent = open ? "⌄" : "⌃";
           tuneHandle.title = open
-            ? "Collapse Style tuning and Wireless targets"
-            : "Show Style tuning and Wireless targets";
-          _updateStyleHdrState();
+            ? "Collapse Wireless targets"
+            : "Show Wireless targets";
           if (!_tuneDragging && !silent) _epePersistUi();   // see the Library note above
         };
         // Reopening by the tab always goes to a size that shows the whole block,
@@ -15946,12 +14972,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               '<div style="line-height:1.8;">' +
               '<b style="color:#a8d6f5;">1.</b> Open <b>⚙ AI Setup</b> (title bar) and pick your Ollama model.<br>' +
               '<b style="color:#a8d6f5;">2.</b> Under <b>Wireless targets</b>, click <b>+ Add target</b> and select your CLIP Text Encode node(s).<br>' +
-              '<b style="color:#a8d6f5;">3.</b> Write a rough idea in the editor.<br>' +
-              '<b style="color:#a8d6f5;">4.</b> Press <b>Enhance</b> — the AI expands it into a full, diffusion-ready prompt.<br>' +
+              '<b style="color:#a8d6f5;">3.</b> Write your prompt in the editor, or just a few keywords.<br>' +
+              '<b style="color:#a8d6f5;">4.</b> Press <b>Enhance</b> to make a prompt more precise, or <b>Create Prompt</b> to build one from keywords.<br>' +
               '<b style="color:#a8d6f5;">5.</b> Queue your workflow — the prompt is injected into your targets automatically.' +
               '</div>' +
               '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
-              'Tip: pick a Style in <b>Style tuning</b> before enhancing to aim the result at a specific look — toggle <b>Override</b> to restyle an already art-directed prompt.' +
+              'Tip: Enhance adds nothing new to the scene. If you want something in the picture, name it in the prompt first.' +
               '</div>',
           },
           {
@@ -15972,9 +14998,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             label: "Transform",
             html:
               '<div style="line-height:1.8;">' +
-              '<b>Enhance</b> — expands a short idea into a full, diffusion-ready prompt.<br>' +
-              '<b>Variations</b> — generates 3 alternative takes on your prompt to pick from.<br>' +
-              '<b>Inverter</b> — rewrites your prompt into a contrasting aesthetic.' +
+              '<b>Enhance</b> — rewrites the current tab\'s prompt for MOSS-Image. It adds detail to the people and things you named, above all poses, hands and who touches what, and is told not to add new people, objects or background items.<br>' +
+              '<b>Create Prompt</b> — turns a few keywords into a complete prompt. It may choose a setting, framing and light where you gave none.<br>' +
+              '<b>Variations</b> — 3 alternative takes in different styles. Find it under <b>Options ▾</b> on a result, and on saved prompts.' +
               '</div>' +
               '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
               'Tip: results appear in the editor for review — keep one with <b>Use this</b>, add it to what you had with <b>Append</b>, or reject it with <b>Discard</b>, which puts your prompt back exactly as it was.' +
@@ -15989,19 +15015,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               '<b>Video to Prompt</b> — samples multiple frames from a clip and writes an image prompt from a video.<br>' +
               '<b>Extract from Image</b> — pulls the embedded prompt from a ComfyUI-generated PNG/JPEG/WebP.<br><br>' +
               'You can also run <b>Image to Prompt</b> or <b>Video to Prompt</b> directly on any search result from Civitai or Genur.art, or just run an <b>Enhance</b> on the image prompt itself — click on/open a search result and use the button in its detail panel.' +
-              '</div>',
-          },
-          {
-            id: "styletuning",
-            label: "Style tuning",
-            html:
-              '<div style="line-height:1.8;">' +
-              'Pick a <b>Style</b> (Midjourney, DALL·E, Anime, Cinematic…) to have the AI create a prompt that renders an image close to that look/feel. <b>Default</b> resets the style and all sliders. Adjust the sliders alongside the Style for more custom results.<br><br>' +
-              '<b>Override Off</b> — the style only fills gaps your prompt leaves open.<br>' +
-              '<b>Override On</b> — the style replaces your prompt\'s look; subjects, poses, and scene stay.' +
-              '</div>' +
-              '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
-              'Tip: the 6 sliders (Creativity, Length, Focus, Variability, Boldness, Subject grip) fine-tune every transform. Hover over a slider for more tips.' +
               '</div>',
           },
           {
@@ -16032,7 +15045,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               '<b>Find</b>, <b>Aa</b> (case/sort), <b>Clean</b> (strip markdown/weights), <b>Synonyms</b>, <b>Flag words</b> (weak words → replacements), <b>Wrap</b>.' +
               '</div>' +
               '<div style="line-height:1.8;margin-top:10px;">' +
-              '<b>Collapsible layout</b> — the node is three columns and you choose how many are open. Click the tab on <b>Style tuning</b> or on the <b>Library</b> rail to fold that column away, or drag its grip to resize. The node\'s minimum width tracks whatever is open, so collapsing both leaves a plain editor that takes almost no room on the canvas.' +
+              '<b>Collapsible layout</b> — the node is three columns and you choose how many are open. Click the tab on the <b>Transform</b> or <b>Library</b> divider to fold that column away, or drag its grip to resize. The divider above <b>Wireless targets</b> folds that block the same way. The node\'s minimum width tracks whatever is open, so collapsing both columns leaves a plain editor that takes almost no room on the canvas.' +
               '</div>',
           },
           {
