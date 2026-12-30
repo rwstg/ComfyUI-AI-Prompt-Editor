@@ -46,7 +46,7 @@ EPE replaces the humble prompt textbox with a complete writing environment. Writ
 
 **Style tuning** — 8 style targets and 6 sliders that reshape the AI's aesthetic vocabulary, not just an appended suffix.
 
-**Library** — Personal **Favorites** and **Snippets** collections, plus your **Instruct Edit** direction thread and saved sequences.
+**Library** — Personal **Favorites** and **Snippets** collections, bounding **Boxes** per prompt tab for [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand), plus your **Instruct Edit** direction thread and saved sequences.
 
 **Collapsible layout** — Fold the Transform rail, the style tuning block or the Library away and the editor takes back the space. Drag any divider, or click its tab.
 
@@ -169,6 +169,17 @@ Click **+ Add target** and a picker opens listing every text widget in your grap
 
 ## Library
 
+### Boxes
+
+Bounding boxes for each prompt tab, for image models that place people, objects and text by position. Needs [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand) and its canvas node in the workflow.
+
+- The panel shows Stagehand's canvas for the current prompt tab. Each tab keeps its own boxes, box texts, LoRAs, picture size and loaded picture, saved with the workflow.
+- **Run** puts the current tab's boxes and picture size into the Stagehand node. All other settings of that node stay as they are, and inputs that are wired keep their wires. **Send on Run** turns this off.
+- A tab without boxes sends an empty canvas once any other tab has boxes. As long as no tab has any, the Stagehand node is left alone.
+- **Copy boxes from…** takes over the boxes of the Stagehand node or of another tab.
+- With several Stagehand nodes, the one whose Scene field is a wireless target gets the boxes.
+- Drag the panel's left edge, or widen the node, for a larger canvas.
+
 ### Favorites & Snippets
 
 Two personal collections: **Favorites** store whole prompts (save from the File ▾ menu); **Snippets** are reusable fragments — click one and it drops straight into your prompt.
@@ -194,6 +205,7 @@ Bugs and feature requests → [open an issue](https://github.com/pixelpainter/co
 
 ### Unreleased
 
+- **Boxes per prompt tab.** A new Library tab with a ComfyUI-Stagehand canvas that keeps separate boxes for every prompt tab and sends them to the Stagehand node on Run. The Library column can now be dragged wider than 620 pixels.
 - **Removed the web browsers from the Library.** The Civitai, Genur.art and Workflows tabs are gone, along with the server routes that fetched from those sites. Favorites, Snippets and Instruct Edit stay, and saved entries are untouched. **Image to Prompt** and **Video to Prompt** still work on your own files.
 
 ### 1.0.21

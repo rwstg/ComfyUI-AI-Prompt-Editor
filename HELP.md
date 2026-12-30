@@ -73,6 +73,7 @@ Pick a **Style** (Midjourney, DALL·E, Anime, Cinematic…) to have the AI creat
 ## Library
 
 Your saved prompts and fragments, kept in this browser.
+- **Boxes** — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.
 - **Favorites** — whole prompts. Click a card to load it into the editor.
 - **Snippets** — reusable fragments. Click a card to insert it at the cursor.
 - **Instruct Edit** — the live direction thread for this prompt, and your saved sequences.

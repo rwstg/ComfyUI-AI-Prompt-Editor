@@ -568,6 +568,62 @@ function _epeWidgetTakesText(w) {
   return t === "" && typeof w.value === "string";
 }
 
+// ── Boxes: layouts for a ComfyUI-Stagehand canvas, one per prompt tab ─────────
+// The canvas itself is Stagehand's (window.stagehand.embed). EPE only keeps a
+// layout per tab, in properties.epe_tab_boxes, and hands the active one to the
+// Stagehand node at queue time.
+
+// The Stagehand canvas node an EPE node sends its boxes to: the one its prompt
+// already goes to, else the only one in the workflow. Returns { node, nodeKey }
+// or { reason } when there is none, or no way to tell which.
+function _epeFindCanvasNode(epeNode) {
+  const targets = (epeNode && epeNode.properties && epeNode.properties.epe_wireless_targets) || [];
+  if (Array.isArray(targets)) {
+    for (const t of targets) {
+      let hit = null;
+      try { hit = _epeResolveTargetWidget(t); } catch (_e) {}
+      if (hit && hit.node.mossCanvas && hit.node.mode !== 2 && hit.node.mode !== 4) {
+        return { node: hit.node, nodeKey: hit.nodeKey };
+      }
+    }
+  }
+  const entries = [];
+  const root = (app.canvas?._graph_stack?.length > 0) ? app.canvas._graph_stack[0] : (app.rootGraph || app.graph);
+  try { _epeTraverseNodes(root, [], "Root", entries, false); } catch (_e) {}
+  const found = entries.filter(e => e.node.mossCanvas && e.node.mode !== 2 && e.node.mode !== 4);
+  if (found.length === 1) return found[0];
+  return { reason: found.length ? "many" : "none" };
+}
+
+// A layout per tab from the workflow file, which is hand-editable. null means
+// the tab has no boxes of its own yet.
+function _epeReadBoxes(raw, count) {
+  const src = Array.isArray(raw) ? raw : [];
+  return Array.from({ length: count }, (_u, k) => {
+    const l = src[k];
+    return l && typeof l === "object" && l.canvas && typeof l.canvas === "object" ? l : null;
+  });
+}
+
+// Queue time: give the active tab's layout to the Stagehand node. Returns the
+// write to repeat on the serialized prompt, or null when nothing was sent.
+function _epeSendBoxes(epeNode) {
+  const p = (epeNode && epeNode.properties) || {};
+  // Never touched until boxes are drawn here, so a workflow that draws them in
+  // the Stagehand node keeps working as it did.
+  if (p.epe_boxes_off || !Array.isArray(p.epe_tab_boxes) || !p.epe_tab_boxes.some(Boolean)) return null;
+  const hit = _epeFindCanvasNode(epeNode);
+  if (!hit.node || typeof hit.node.mossCanvas.receive !== "function") {
+    console.warn("[EPE] Boxes were not sent:", hit.node ? "ComfyUI-Stagehand is too old" :
+      hit.reason === "many" ? "several Stagehand canvases, none is a wireless target" : "no Stagehand canvas in this workflow");
+    return null;
+  }
+  const active = parseInt(p.epe_tab_active, 10) || 0;
+  // A tab without boxes sends an empty canvas: never another tab's boxes.
+  hit.node.mossCanvas.receive(_epeReadBoxes(p.epe_tab_boxes, active + 1)[active] || {});
+  return { nodeId: hit.nodeKey, inputName: "canvas", text: hit.node.mossCanvas.getValue() };
+}
+
 // Store bind + relocation metadata from a picker selection.
 function _epeSetTargetBind(target, sel) {
   if (!target || !sel) return;
@@ -8742,14 +8798,14 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
         const rpTabRow1 = document.createElement("div");
         rpTabRow1.style.cssText = "display:flex;";
-        // Row 2 carries Instruct Edit alone, full width \u2014 it's a different kind
-        // of thing from the collections, and the label needs room.
+        // Row 2 carries what belongs to the current prompt tab, not the collections.
         const rpTabRow2 = document.createElement("div");
         rpTabRow2.style.cssText = "display:flex;";
 
         [
           ["favorites", "Favorites", "Saved prompts \u2014 click a card to load into editor", rpTabRow1],
           ["snippets",  "Snippets",  "Reusable fragments \u2014 click a card to insert at cursor", rpTabRow1],
+          ["boxes",     "Boxes", "Bounding boxes of this prompt tab \u2014 sent to the Stagehand node on Run", rpTabRow2],
           ["instruct",  "Instruct Edit", "Your prompt's direction \u2014 live thread and saved sequences", rpTabRow2]
         ].forEach(([id, label, title, row]) => {
           const tab = document.createElement("div");
@@ -9415,6 +9471,97 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         };
         Object.values(rpTabEls).forEach(t => { t.onclick=()=>_setRpTab(t._id); });
 
+        // ── Boxes ────────────────────────────────────────────────────────
+        // ONE canvas for all prompt tabs: it loads the active tab's layout and
+        // hands every change back. The layouts live with the tabs, which publish
+        // _epeBoxes on the node (get/set/list, see _buildPromptTabs).
+        const rpBoxesPanel = document.createElement("div");
+        rpBoxesPanel.style.cssText =
+          "flex:1 0 auto;min-height:480px;height:100%;display:flex;flex-direction:column;gap:4px;padding:4px 6px 6px;box-sizing:border-box;";
+        const _boxesBar = document.createElement("div");
+        _boxesBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex-shrink:0;font-size:10px;color:#8ba5be;";
+        const _boxesSend = document.createElement("input");
+        _boxesSend.type = "checkbox"; _boxesSend.style.margin = "0";
+        const _boxesSendLbl = document.createElement("label");
+        _boxesSendLbl.title = "On Run, replace the boxes and picture size in the Stagehand node with those of the current prompt tab";
+        _boxesSendLbl.style.cssText = "display:flex;gap:4px;align-items:center;cursor:pointer;white-space:nowrap;";
+        _boxesSendLbl.appendChild(_boxesSend);
+        _boxesSendLbl.appendChild(document.createTextNode("Send on Run"));
+        const _boxesCopy = document.createElement("select");
+        _boxesCopy.title = "Replace the boxes of this prompt tab with a copy. Undo brings the old ones back.";
+        _boxesCopy.style.cssText =
+          "margin-left:auto;max-width:150px;background:#0b0f15;border:1px solid #1c2431;border-radius:3px;color:#c2cddb;font-size:10px;padding:2px 4px;font-family:inherit;";
+        const _boxesNote = document.createElement("div");
+        _boxesNote.style.cssText = "font-size:10px;line-height:1.4;color:#d8b46a;flex-shrink:0;";
+        _boxesBar.appendChild(_boxesSendLbl); _boxesBar.appendChild(_boxesCopy);
+        rpBoxesPanel.appendChild(_boxesBar); rpBoxesPanel.appendChild(_boxesNote);
+        const _boxesTarget = () => _epeFindCanvasNode(_epeOwnerNode).node || null;
+        let _boxesCanvas = null;
+        const _boxesStatus = () => {
+          const hit = _epeFindCanvasNode(_epeOwnerNode);
+          const off = !!((_epeOwnerNode && _epeOwnerNode.properties) || {}).epe_boxes_off;
+          _boxesSend.checked = !off;
+          _boxesNote.textContent =
+            !_boxesCanvas ? "Drawing boxes needs an up-to-date ComfyUI-Stagehand. Install or update it, then restart ComfyUI and reload this page."
+            : hit.node ? ""
+            : hit.reason === "many" ? "There are several Stagehand nodes. Add the Scene field of the right one as a wireless target."
+            : "No Stagehand node in this workflow yet, so the boxes are not sent anywhere.";
+          _boxesNote.style.display = _boxesNote.textContent ? "" : "none";
+          _boxesBar.style.display = _boxesCanvas ? "flex" : "none";
+        };
+        // Load the active tab's layout. Called when the panel opens and whenever
+        // the active tab changes; skipped while the panel is closed.
+        const _boxesShow = () => {
+          if (_rpActive !== "boxes") return;
+          if (!_boxesCanvas && window.stagehand && typeof window.stagehand.embed === "function") {
+            _boxesCanvas = window.stagehand.embed({
+              target: _boxesTarget,
+              onChange: (layout) => { if (_epeOwnerNode && _epeOwnerNode._epeBoxes) _epeOwnerNode._epeBoxes.set(layout); },
+            });
+            _boxesCanvas.element.style.flex = "1 1 0";
+            _boxesCanvas.element.style.minHeight = "0";
+            rpBoxesPanel.appendChild(_boxesCanvas.element);
+          }
+          _boxesStatus();
+          const tabs = _epeOwnerNode && _epeOwnerNode._epeBoxes;
+          if (_boxesCanvas) _boxesCanvas.load(tabs ? tabs.get() : null);
+        };
+        _boxesSend.onchange = () => {
+          if (!_epeOwnerNode) return;
+          if (!_epeOwnerNode.properties) _epeOwnerNode.properties = {};
+          if (_boxesSend.checked) delete _epeOwnerNode.properties.epe_boxes_off;
+          else _epeOwnerNode.properties.epe_boxes_off = true;
+        };
+        // The list is built when it is opened: tabs and nodes come and go.
+        const _boxesCopyFill = () => {
+          _boxesCopy.replaceChildren(new Option("Copy boxes from\u2026", ""));
+          if (_boxesTarget()) _boxesCopy.add(new Option("Stagehand node", "node"));
+          const tabs = _epeOwnerNode && _epeOwnerNode._epeBoxes;
+          (tabs ? tabs.list() : []).forEach(t => _boxesCopy.add(new Option(t.label, String(t.index))));
+        };
+        _boxesCopyFill();
+        ["pointerdown", "focus"].forEach(ev => _boxesCopy.addEventListener(ev, _boxesCopyFill));
+        _boxesCopy.onchange = () => {
+          const from = _boxesCopy.value;
+          let layout = null;
+          if (from === "node") {
+            const c = _boxesTarget() && _boxesTarget().mossCanvas;
+            if (c) layout = { canvas: JSON.parse(c.getValue()), width: c.size[0], height: c.size[1] };
+          } else if (from !== "") {
+            layout = _epeOwnerNode._epeBoxes.get(Number(from));
+          }
+          _boxesCopy.value = "";
+          if (layout && _boxesCanvas) _boxesCanvas.replace(layout);
+        };
+        if (_epeOwnerNode) {
+          _epeOwnerNode._epeBoxesShow = _boxesShow;
+          const _pd = _epeOwnerNode._epeDispose;
+          _epeOwnerNode._epeDispose = () => {
+            try { _pd && _pd(); } catch (_e) {}
+            try { if (_boxesCanvas) _boxesCanvas.dispose(); } catch (_e) {}
+          };
+        }
+
         // ── Render body ──────────────────────────────────────────────────
         const _renderRpBody = () => {
           // Leaving Favorites/Snippets rebuilds the list from storage, so commit
@@ -9442,6 +9589,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           try { if (rpList && rpList._openTA && rpList._openTA._epeReleaseOutside) rpList._openTA._epeReleaseOutside(); } catch (_e) {}
           try { if (rpList) rpList._openTA = null; } catch (_e) {}
           rpBody.innerHTML="";
+          if(_rpActive==="boxes"){
+            rpBody.appendChild(rpBoxesPanel);
+            _boxesShow();
+            return;
+          }
           if(_rpActive==="instruct"){
             rpBody.appendChild(rpInstructPanel);
             _ieShowPane(_iePane);
@@ -9772,7 +9924,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         bodyWrap.appendChild(leftPane);
 
         // ── Draggable divider — resize the Library column ────────────────
-        const LIB_MIN_W = 220, LIB_MAX_W = 620, LIB_DEFAULT_W = 300;
+        const LIB_MIN_W = 220, LIB_MAX_W = 2000, LIB_DEFAULT_W = 300;
         // Publishes the current column width on the root element for code in the
         // onNodeCreated scope. It no longer drives the node's minimum width —
         // that is fixed at the editor floor, because a minimum that moved with
@@ -10591,7 +10743,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             if (typeof ui.styleOpen === "boolean") {
               _tuneApply(ui.styleOpen ? (_tuneH || _tuneOpenH()) : 0, true);
             }
-            if (typeof ui.libraryWidth === "number" && ui.libraryWidth >= 180 && ui.libraryWidth <= 800) {
+            if (typeof ui.libraryWidth === "number" && ui.libraryWidth >= 180 && ui.libraryWidth <= LIB_MAX_W) {
               rightPanel.style.width = ui.libraryWidth + "px";
             }
             if (ui.libraryCollapsed) _libSetCollapsed(true, undefined, true);
@@ -11572,6 +11724,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               return Array.from({ length: count }, (_u, k) => _cleanName(src[k]));
             };
             let _names = _readNames(props.epe_tab_names, _initTabs.length);
+            // Boxes per tab, indexed like _names: the full list, parked included.
+            // A stored layout is never changed in place, only replaced.
+            let _boxes = _epeReadBoxes(props.epe_tab_boxes, _initTabs.length);
+            const _showBoxes = () => { try { if (_epeOwnerNode && _epeOwnerNode._epeBoxesShow) _epeOwnerNode._epeBoxesShow(); } catch (_e) { console.warn("[EPE] Boxes panel:", _e); } };
             const _tabLabel = (i) => _names[i] || ("Tab " + (i + 1));
             // The open rename field, as a function that closes it, or null.
             // Anything that moves tab indexes must call _endRename first.
@@ -11623,6 +11779,15 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // uses names is saved exactly as before.
               if (_names.some(Boolean)) _epeOwnerNode.properties.epe_tab_names = _names.slice();
               else delete _epeOwnerNode.properties.epe_tab_names;
+              if (_boxes.some(Boolean)) _epeOwnerNode.properties.epe_tab_boxes = _boxes.slice();
+              else delete _epeOwnerNode.properties.epe_tab_boxes;
+            };
+            // What the Boxes panel works with.
+            if (_epeOwnerNode) _epeOwnerNode._epeBoxes = {
+              get: (i = _active) => _boxes[i] || null,
+              set: (layout) => { _boxes[_active] = layout; _persistTabs(); },
+              list: () => _tabs.map((_t, i) => ({ index: i, label: _tabLabel(i) }))
+                .filter(t => t.index !== _active && _boxes[t.index]),
             };
             // Called by _epePersistPrompt: keep active slot in sync with textarea.
             _epeOwnerNode && (_epeOwnerNode._epeTabSync = () => { _tabs[_active] = textEl.value; _persistTabs(); });
@@ -11752,6 +11917,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 _endRename(true);
                 _tabs.push(_txt);
                 _names.splice(_at, 0, "");
+                _boxes.splice(_at, 0, null);
                 if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                 if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                 // NO _switchTo — the current tab does not change. That also
@@ -11982,6 +12148,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _endRename(true);
                   _tabs.push("");
                   _names.splice(_at, 0, "");
+                _boxes.splice(_at, 0, null);
                   if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                   if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                   _switchTo(_tabs.length - 1);
@@ -12034,7 +12201,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // deleted a step from the new one. Measured: after switching to
               // tab 2 the panel still showed tab 1's three steps and the chip
               // still said "3 steps"; clicking a row's delete emptied tab 2.
-              _persistTabs(); _render(); _ieRefresh();
+              _persistTabs(); _render(); _ieRefresh(); _showBoxes();
               // AFTER _persistTabs, so epe_tab_active — which _ieTabKey and the
               // instruct panel both read — already names the tab this review is
               // being rebuilt over.
@@ -12059,7 +12226,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // before _ieThreadsDropTab and _epeUndoDropTab below, which is
               // why it is here and not beside the toast that uses it.
               _lastClosed = {
-                idx: i, text: _tabs[i], name: _names[i],
+                idx: i, text: _tabs[i], name: _names[i], boxes: _boxes[i],
                 thread: (() => {
                   try {
                     return (typeof _ieThreadGet === "function")
@@ -12075,6 +12242,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               };
               _tabs.splice(i, 1);
               _names.splice(i, 1);
+              _boxes.splice(i, 1);
               // Undo history and instruct threads are keyed by tab index,
               // so the splice has to move them too — otherwise every tab
               // above the closed one inherits its neighbour's history, and
@@ -12093,7 +12261,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // _active as well, and the panel's delete buttons re-read the
               // thread when clicked, so a stale row deletes from the tab that
               // is active now.
-              _persistTabs(); _render(); _ieRefresh();
+              _persistTabs(); _render(); _ieRefresh(); _showBoxes();
               // _ieThreadsDropTab has already renumbered the pins, so a park
               // held above the closed tab has moved down with it and the park
               // for the closed tab itself now has a null key. Drop that one,
@@ -12149,6 +12317,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 _endRename(true);
                 _tabs.splice(_at, 0, _rec.text);
                 _names.splice(_at, 0, _rec.name || "");
+                _boxes.splice(_at, 0, _rec.boxes || null);
                 // The close shifted every keyed map down by one; restoring
                 // the tab shifts them back up, or every tab above it keeps
                 // its lower neighbour's undo history and instruct thread
@@ -12180,7 +12349,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 if (textEl._epeUndoMute) textEl._epeUndoMute(true);
                 try { textEl.dispatchEvent(new Event("input")); }
                 finally { if (textEl._epeUndoMute) textEl._epeUndoMute(false); }
-                _persistTabs(); _render(); _ieRefresh();
+                _persistTabs(); _render(); _ieRefresh(); _showBoxes();
                 // _ieThreadsRestoreTab shifts every key >= idx UP to make room
                 // for the reinserted tab, so the slot we land on is by
                 // construction the one slot no park can be pinned to. The park
@@ -12386,6 +12555,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // An open rename belongs to the outgoing workflow.
                   _endRename(false);
                   const _fullNames = _readNames(pp.epe_tab_names, _fullTabs.length);
+                  const _fullBoxes = _epeReadBoxes(pp.epe_tab_boxes, _fullTabs.length);
                   const _rawActive = parseInt(pp.epe_tab_active, 10);
                   const _origActive = Math.max(0,
                     Math.min(Number.isFinite(_rawActive) ? _rawActive : 0, _fullTabs.length - 1));
@@ -12440,6 +12610,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                       _fullTabs[_origActive] = _fullTabs[MAX - 1];
                       [_fullNames[_origActive], _fullNames[MAX - 1]] =
                         [_fullNames[MAX - 1], _fullNames[_origActive]];
+                      [_fullBoxes[_origActive], _fullBoxes[MAX - 1]] =
+                        [_fullBoxes[MAX - 1], _fullBoxes[_origActive]];
                       // B-5: the same permutation, applied to the index-keyed
                       // thread map. Both or neither — a tab and its direction
                       // must never move apart.
@@ -12456,6 +12628,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   }
                   _tabs = _fullTabs.slice(0, MAX);
                   _names = _fullNames;
+                  _boxes = _fullBoxes;
                   // Parked, not dropped. Reset first: a second restore of a
                   // SMALLER workflow must not keep the previous file's tail.
                   _overflowTabs = _fullTabs.slice(MAX);
@@ -12517,6 +12690,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _endRename(false);
                   _tabs = [pp.epe_prompt];
                   _names = [""];
+                  _boxes = [null];
                   _active = 0;
                   if (textEl._epeUndoUseTab) textEl._epeUndoUseTab(0);
                   textEl.value = pp.epe_prompt;
@@ -12526,6 +12700,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _render();
                 }
                 } finally {
+                  _showBoxes();
                   // Release the persist-gate now that _tabs matches the
                   // incoming set. Anything the dispatch above set in motion
                   // (e.g. a follow-up _iePersistThreads) can now write
@@ -13308,6 +13483,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               '<div style="line-height:1.8;">' +
               'Your saved prompts and fragments, kept in this browser.' +
               '<ul style="margin:6px 0 0;padding-left:18px;line-height:1.7;">' +
+              '<li><b>Boxes</b> — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.</li>' +
               '<li><b>Favorites</b> — whole prompts. Click a card to load it into the editor.</li>' +
               '<li><b>Snippets</b> — reusable fragments. Click a card to insert it at the cursor.</li>' +
               '<li><b>Instruct Edit</b> — the live direction thread for this prompt, and your saved sequences.</li>' +
@@ -13517,6 +13693,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // overwriting whatever the user had typed straight into the target.
         // The target picker already skips muted nodes; only this path did not.
         if (n.mode === 2 || n.mode === 4) return;
+        try {
+          const sent = _epeSendBoxes(n);
+          if (sent) pendingWrites.push(sent);
+        } catch (e) {
+          console.warn("[EPE] Sending boxes failed:", e);
+        }
         const targets = n.properties && n.properties.epe_wireless_targets;
         if (!Array.isArray(targets) || targets.length === 0) return;
         // Prefer the live editor text; fall back to the persisted prompt so a
