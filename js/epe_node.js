@@ -12027,7 +12027,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // click into. Floor it so there is always something to hit.
           const _ieGrow = () => {
             ieInput.style.height = "auto";
-            const h = ieInput.scrollHeight || 20;
+            // Empty stays one line: the placeholder wraps, and counts as content,
+            // so it drew a scrollbar into a field nobody had typed in.
+            const h = (ieInput.value && ieInput.scrollHeight) || 20;
+            ieInput.style.overflowY = ieInput.value ? "auto" : "hidden";
             ieInput.style.height = Math.max(20, Math.min(h, 118)) + "px";
           };
           // Keep the canvas from swallowing the click that should focus the box.
@@ -12392,7 +12395,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         const _sectionNatural = (el) => {
           const _h = el.style.height, _o = el.style.overflow;
           el.style.height = "auto"; el.style.overflow = "visible";
-          const n = el.scrollHeight;
+          // scrollHeight leaves out the borders, the height being set includes them.
+          const n = el.scrollHeight + el.offsetHeight - el.clientHeight;
           el.style.height = _h; el.style.overflow = _o;
           return n;
         };
@@ -12443,10 +12447,14 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _styleOpen = open;
           tuneWrap.style.display = open ? "flex" : "none";
           if (open) {
-            if (!_tuneNatF) _tuneMeasure();
+            // A drag measures once, when it starts.
+            if (!_tuneDragging) _tuneMeasure();
             // Cap at the content height — dragging taller than the block needs
             // would only add dead space under the wireless chips.
-            const hh = Math.max(0, Math.min(Math.min(_tuneMax(), _tuneNatural()), h));
+            // A few pixels short counts as full height: workflows saved when the
+            // measurement missed the border would keep a scrollbar otherwise.
+            const nat = _tuneNatural();
+            const hh = Math.max(0, Math.min(_tuneMax(), h >= nat - 4 ? nat : h));
             btnRow.style.height       = hh + "px";
             tuneWrap.style.height     = hh + "px";
             _tuneH = hh;
