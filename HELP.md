@@ -66,6 +66,8 @@ Also in the **Enhance** tab of the right panel.
 
 Your saved prompts and fragments, kept in this browser.
 - **Boxes** — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.
+- **Names** — when a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box.
+- **Replace** — swap a name for another in the prompt and the box texts, in the current tab or in all tabs. Whole words only, upper and lower case must match.
 - **Favorites** — whole prompts. Click a card to load it into the editor.
 - **Snippets** — reusable fragments. Click a card to insert it at the cursor.
 - **Instruct Edit** — the live direction thread for this prompt, and your saved sequences.

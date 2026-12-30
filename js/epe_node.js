@@ -605,6 +605,103 @@ function _epeReadBoxes(raw, count) {
   });
 }
 
+// ── Character names: the first word of a box text, when it is capitalized ─────
+
+// Stagehand's own box colors, for the rare box that carries none.
+const _EPE_BOX_COLORS = ["#ff7a6b", "#5ab8ff", "#ffd05a", "#6fdc8c", "#c99bff", "#ff9fd0", "#5fe0d0", "#ffab5c"];
+// Words that start a description ("A man in a coat") without being a name.
+const _EPE_NOT_NAMES = new Set(("A An The This That These Those Another Some Any Each Every Both All Several Many Few No " +
+  "One Two Three Four Five Six Seven Eight Nine Ten I He She It They We You His Her Hers Its Their My Our Your " +
+  "In On At By Of To From With Without Behind Beside Between Under Over Above Below Near Next Inside Outside And Or But").split(" "));
+
+// "Paul, a carpenter" -> "Paul". "" when the text does not start with a name.
+function _epeNameOf(caption) {
+  const m = /^[\s"'“”‘’(]*(\p{Lu}[\p{L}\p{M}\p{N}_]*(?:[-'’][\p{L}\p{M}\p{N}_]+)*)/u.exec(typeof caption === "string" ? caption : "");
+  const name = m ? m[1].replace(/['’]s$/, "") : "";
+  return _EPE_NOT_NAMES.has(name) ? "" : name;
+}
+
+// The names in a tab's layout, as Map(name -> box color).
+function _epeLayoutNames(layout) {
+  const names = new Map();
+  const boxes = layout && layout.canvas && layout.canvas.boxes;
+  (Array.isArray(boxes) ? boxes : []).forEach((b, i) => {
+    const name = _epeNameOf(b && b.caption);
+    if (name && !names.has(name)) {
+      names.set(name, typeof b.color === "string" ? b.color : _EPE_BOX_COLORS[i % _EPE_BOX_COLORS.length]);
+    }
+  });
+  return names;
+}
+
+// Matches any of the given texts as whole words, case-sensitive: "Paul" is found
+// in "Paul's" but not in "Paula" or "paul". \b only knows ASCII letters.
+function _epeWordsRegex(words) {
+  const one = (w) => (/^[\p{L}\p{M}\p{N}_]/u.test(w) ? "(?<![\\p{L}\\p{M}\\p{N}_])" : "") +
+    w.replace(/[\\^$.*+?()[\]{}|\/]/g, "\\$&") +
+    (/[\p{L}\p{M}\p{N}_]$/u.test(w) ? "(?![\\p{L}\\p{M}\\p{N}_])" : "");
+  // Longest first, so "Anna-Lena" wins over "Anna".
+  return new RegExp(words.slice().sort((a, b) => b.length - a.length).map(one).join("|"), "gu");
+}
+
+// Underlines names in a textarea. A textarea cannot style its own text, so a
+// see-through copy of the text lies exactly on top and only its marks show.
+// getNames returns Map(name -> color). Returns { paint, dispose }.
+function _epeNameMarks(textEl, getNames) {
+  const layer = document.createElement("div");
+  layer.className = "epe-name-marks";
+  layer.setAttribute("aria-hidden", "true");
+  layer.style.cssText = "position:absolute;display:none;overflow:hidden;pointer-events:none;";
+  const copy = document.createElement("div");
+  copy.style.cssText = "box-sizing:border-box;color:transparent;";
+  layer.appendChild(copy);
+  textEl.after(layer);
+  let frame = 0, key = null;
+  const scroll = () => { copy.style.transform = `translate(${-textEl.scrollLeft}px,${-textEl.scrollTop}px)`; };
+  const draw = () => {
+    frame = 0;
+    const names = getNames(), text = textEl.value;
+    const found = names.size && textEl.offsetParent && text.match(_epeWordsRegex([...names.keys()]));
+    layer.style.display = found ? "" : "none";
+    if (!found) return;
+    const cs = getComputedStyle(textEl);
+    for (const k of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "wordSpacing", "lineHeight",
+      "textIndent", "textAlign", "direction", "tabSize", "whiteSpace", "wordBreak", "overflowWrap", "padding"]) copy.style[k] = cs[k];
+    // The computed width is fractional; clientWidth is rounded and can wrap a line differently.
+    copy.style.width = (parseFloat(cs.width) - (textEl.offsetWidth - textEl.clientWidth)) + "px";
+    Object.assign(layer.style, {
+      left: textEl.offsetLeft + "px", top: textEl.offsetTop + "px",
+      width: textEl.clientWidth + "px", height: textEl.clientHeight + "px",
+    });
+    const now = JSON.stringify([text, ...names]);
+    if (now !== key) {
+      key = now;
+      const parts = [];
+      let at = 0;
+      for (const m of text.matchAll(_epeWordsRegex([...names.keys()]))) {
+        const mark = document.createElement("span");
+        mark.textContent = m[0];
+        mark.style.setProperty("--c", names.get(m[0]));
+        mark.style.cssText += ";text-decoration:underline 2px var(--c);text-decoration-skip-ink:none;text-underline-offset:3px;" +
+          "background-color:color-mix(in srgb, var(--c) 16%, transparent);border-radius:2px;";
+        parts.push(text.slice(at, m.index), mark);
+        at = m.index + m[0].length;
+      }
+      parts.push(text.slice(at));
+      copy.replaceChildren(...parts);
+    }
+    scroll();
+  };
+  // At most once per frame, however many edits or streamed tokens arrive.
+  const paint = () => { if (!frame) frame = requestAnimationFrame(draw); };
+  textEl.addEventListener("scroll", scroll);
+  const size = new ResizeObserver(paint);
+  size.observe(textEl);
+  const style = new MutationObserver(paint);   // font size, word wrap, hidden during Variations
+  style.observe(textEl, { attributes: true, attributeFilter: ["style", "wrap"] });
+  return { paint, dispose() { cancelAnimationFrame(frame); size.disconnect(); style.disconnect(); layer.remove(); } };
+}
+
 // Queue time: give the active tab's layout to the Stagehand node. Returns the
 // write to repeat on the serialized prompt, or null when nothing was sent.
 function _epeSendBoxes(epeNode) {
@@ -4060,7 +4157,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
   const countTokens = (text) => text.trim() ? text.trim().split(/[\s,]+/).filter(t => t.length > 0).length : 0;
   const tokenBadge = document.createElement("span");
+  let _nameMarks = null;    // set once the prompt box is in place
   const updateTokenBadge = (text) => {
+    if (_nameMarks) _nameMarks.paint();   // every text change passes here, streamed ones included
     const tkns = countTokens(text);
     tokenBadge.textContent = `${tkns} tokens`;
     tokenBadge.style.color = "#667";
@@ -7279,6 +7378,15 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         editorWrap.appendChild(textEl);
         editorWrap.appendChild(variationsContainer);
         editorWrap.appendChild(singleActionRow);
+        if (_epeOwnerNode) {
+          _nameMarks = _epeNameMarks(textEl, () =>
+            _epeLayoutNames(_epeOwnerNode._epeBoxes && _epeOwnerNode._epeBoxes.get()));
+          const _pd = _epeOwnerNode._epeDispose;
+          _epeOwnerNode._epeDispose = () => {
+            try { _pd && _pd(); } catch (_e) {}
+            _nameMarks.dispose();
+          };
+        }
 
         // --- Footer: Wireless targets ---
         // Wireless targets live in node.properties so they persist in the
@@ -8523,6 +8631,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           ["favorites", "Favorites", "Saved prompts \u2014 click a card to load into editor", rpTabRow1],
           ["snippets",  "Snippets",  "Reusable fragments \u2014 click a card to insert at cursor", rpTabRow1],
           ["boxes",     "Boxes", "Bounding boxes of this prompt tab \u2014 sent to the Stagehand node on Run", rpTabRow2],
+          ["replace",   "Replace", "Replace a name in the prompt and the box texts", rpTabRow2],
           ["instruct",  "Instruct Edit", "Your prompt's direction \u2014 live thread and saved sequences", rpTabRow2]
         ].forEach(([id, label, title, row]) => {
           const tab = document.createElement("div");
@@ -9278,6 +9387,84 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           };
         }
 
+        // ── Replace ──────────────────────────────────────────────────────
+        const rpReplacePanel = document.createElement("div");
+        rpReplacePanel.style.cssText =
+          "display:flex;flex-direction:column;gap:8px;padding:8px;font-size:11px;line-height:1.5;color:#8ba5be;";
+        const _rplInput = (label) => {
+          const l = document.createElement("label");
+          l.textContent = label;
+          const i = document.createElement("input");
+          i.type = "text"; i.spellcheck = false;
+          i.style.cssText =
+            "display:block;width:100%;box-sizing:border-box;margin-top:3px;background:#0b0f15;border:1px solid #28364a;" +
+            "border-radius:4px;color:#dce6f2;font-size:12px;padding:6px 8px;outline:none;font-family:inherit;";
+          i.onfocus = () => { i.style.borderColor = "#6db8e8"; };
+          i.onblur  = () => { i.style.borderColor = "#28364a"; };
+          i.oninput = () => _rplSync();
+          i.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); _rplApply.click(); } };
+          l.appendChild(i); rpReplacePanel.appendChild(l);
+          return i;
+        };
+        const _rplFind = _rplInput("Find"), _rplWith = _rplInput("Replace with");
+        let _rplAll = false;
+        const _rplBtn = (text, title, onclick) => {
+          const b = document.createElement("button");
+          b.type = "button"; b.textContent = text; b.title = title; b.onclick = onclick;
+          b.style.cssText =
+            "flex:1;font-size:11px;font-family:inherit;padding:5px 8px;cursor:pointer;border-radius:4px;" +
+            "background:rgba(109,184,232,0.05);border:1px solid rgba(109,184,232,0.2);color:#8ba5be;";
+          return b;
+        };
+        const _rplScope = document.createElement("div");
+        _rplScope.style.cssText = "display:flex;gap:4px;";
+        const _rplHere = _rplBtn("Current tab", "Only the prompt tab you are on", () => { _rplAll = false; _rplSync(); });
+        const _rplEvery = _rplBtn("All tabs", "Every prompt tab", () => { _rplAll = true; _rplSync(); });
+        _rplScope.append(_rplHere, _rplEvery);
+        const _rplNote = document.createElement("div");
+        _rplNote.setAttribute("role", "status");
+        const _rplSay = (msg, undo) => {
+          _rplNote.textContent = msg;
+          if (!undo) return;
+          const u = document.createElement("span");
+          u.textContent = "Undo";
+          u.style.cssText = "margin-left:8px;color:#a8d6f5;text-decoration:underline;cursor:pointer;";
+          u.onclick = () => {
+            const missed = undo();
+            _rplSay(missed ? "Undone, except in " + missed + (missed === 1 ? " tab that has" : " tabs that have") + " changed since." : "Undone.");
+          };
+          _rplNote.appendChild(u);
+        };
+        const _rplApply = _rplBtn("Apply", "Replace every match", () => {
+          const find = _rplFind.value.trim(), repl = _rplWith.value.trim();
+          if (!find || !repl || !_epeOwnerNode || !_epeOwnerNode._epeReplaceText) return;
+          const r = _epeOwnerNode._epeReplaceText(find, repl, _rplAll);
+          const n = r.prompts + r.boxes;
+          _rplSay(
+            (n ? "Replaced " + r.prompts + " in " + (_rplAll ? "the prompts" : "the prompt") + " and " + r.boxes + " in box texts."
+               : r.skipped.length && !_rplAll ? "" : "\u201c" + find + "\u201d was not found.") +
+            (r.skipped.length ? " Skipped " + r.skipped.join(", ") + ": accept or discard the AI result there first." : ""),
+            n ? r.undo : null);
+        });
+        const _rplSync = () => {
+          [[_rplHere, !_rplAll], [_rplEvery, _rplAll]].forEach(([b, on]) => {
+            b.setAttribute("aria-pressed", String(on));
+            b.style.background  = on ? "rgba(109,184,232,0.22)" : "rgba(109,184,232,0.05)";
+            b.style.borderColor = on ? "rgba(140,200,240,0.65)" : "rgba(109,184,232,0.2)";
+            b.style.color       = on ? "#c2e2f8" : "#8ba5be";
+          });
+          _rplApply.disabled = !_rplFind.value.trim() || !_rplWith.value.trim();
+          _rplApply.style.opacity = _rplApply.disabled ? "0.45" : "1";
+          _rplApply.style.cursor = _rplApply.disabled ? "default" : "pointer";
+        };
+        _rplApply.style.flex = "none";
+        _rplApply.style.color = "#c2e2f8";
+        const _rplHint = document.createElement("div");
+        _rplHint.textContent = "Whole words only, upper and lower case must match. LoRAs stay as they are.";
+        _rplHint.style.cssText = "font-size:10px;color:#6f859b;";
+        rpReplacePanel.append(_rplScope, _rplApply, _rplNote, _rplHint);
+        _rplSync();
+
         // ── Render body ──────────────────────────────────────────────────
         const _renderRpBody = () => {
           // Leaving Favorites/Snippets rebuilds the list from storage, so commit
@@ -9312,6 +9499,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           if(_rpActive==="boxes"){
             rpBody.appendChild(rpBoxesPanel);
             _boxesShow();
+            return;
+          }
+          if(_rpActive==="replace"){
+            rpBody.appendChild(rpReplacePanel);
             return;
           }
           if(_rpActive==="instruct"){
@@ -10819,6 +11010,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               else delete _epeOwnerNode.properties.epe_tab_names;
               if (_boxes.some(Boolean)) _epeOwnerNode.properties.epe_tab_boxes = _boxes.slice();
               else delete _epeOwnerNode.properties.epe_tab_boxes;
+              if (_nameMarks) _nameMarks.paint();   // tab or box texts changed
             };
             // What the Boxes panel works with.
             if (_epeOwnerNode) _epeOwnerNode._epeBoxes = {
@@ -10827,6 +11019,63 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               list: () => _tabs.map((_t, i) => ({ index: i, label: _tabLabel(i) }))
                 .filter(t => t.index !== _active && _boxes[t.index]),
             };
+            // Replace a text in the prompts and box texts of one or all tabs, for
+            // the Replace panel. Returns { prompts, boxes, skipped, undo }: how many
+            // were replaced, the labels of the tabs left out, and a function that
+            // puts back every tab that has not been changed since.
+            const _putTab = (i, text, boxes) => {
+              if (text !== _tabs[i]) {
+                if (i === _active) {
+                  if (textEl._epePushUndo) textEl._epePushUndo();
+                  textEl.value = text;
+                  textEl.dispatchEvent(new Event("input"));
+                } else {
+                  // One Ctrl+Z in that tab brings its prompt back.
+                  const h = textEl._epeUndoCaptureTab(i);
+                  textEl._epeUndoLoadTab(i, { u: h.u.concat([_tabs[i]]), r: [] });
+                  _tabs[i] = text;
+                }
+              }
+              _boxes[i] = boxes;
+            };
+            _epeOwnerNode && (_epeOwnerNode._epeReplaceText = (find, repl, allTabs) => {
+              const re = _epeWordsRegex([find]);
+              const res = { prompts: 0, boxes: 0, skipped: [], undo: null };
+              const done = [];
+              const swap = (text, what) => text.replace(re, () => { res[what]++; return repl; });
+              if (!_reviewMode) _tabs[_active] = textEl.value;
+              _tabs.forEach((text, i) => {
+                if (!allTabs && i !== _active) return;
+                // An open AI result has the old prompt behind it, and Discard
+                // would bring the old name back.
+                if (i === _active ? _reviewMode : _reviewParkFind(String(i)) >= 0) { res.skipped.push(_tabLabel(i)); return; }
+                const old = _boxes[i], before = res.prompts + res.boxes;
+                const newText = swap(text, "prompts");
+                let layout = old;
+                if (old && Array.isArray(old.canvas.boxes)) {
+                  const n = res.boxes;
+                  const boxes = old.canvas.boxes.map(b =>
+                    b && typeof b.caption === "string" ? { ...b, caption: swap(b.caption, "boxes") } : b);
+                  if (res.boxes > n) layout = { ...old, canvas: { ...old.canvas, boxes } };
+                }
+                if (res.prompts + res.boxes === before) return;
+                _putTab(i, newText, layout);
+                done.push({ i, text, old, newText, layout });
+              });
+              _persistTabs();
+              res.undo = () => {
+                let missed = 0;
+                if (!_reviewMode) _tabs[_active] = textEl.value;
+                for (const d of done) {
+                  const busy = d.i === _active ? _reviewMode : _reviewParkFind(String(d.i)) >= 0;
+                  if (busy || _tabs[d.i] !== d.newText || _boxes[d.i] !== d.layout) { missed++; continue; }
+                  _putTab(d.i, d.text, d.old);
+                }
+                _persistTabs();
+                return missed;
+              };
+              return res;
+            });
             // Called by _epePersistPrompt: keep active slot in sync with textarea.
             _epeOwnerNode && (_epeOwnerNode._epeTabSync = () => { _tabs[_active] = textEl.value; _persistTabs(); });
 
@@ -12393,6 +12642,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               'Your saved prompts and fragments, kept in this browser.' +
               '<ul style="margin:6px 0 0;padding-left:18px;line-height:1.7;">' +
               '<li><b>Boxes</b> — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.</li>' +
+              '<li><b>Names</b> — when a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box.</li>' +
+              '<li><b>Replace</b> — swap a name for another in the prompt and the box texts, in the current tab or in all tabs. Whole words only, upper and lower case must match.</li>' +
               '<li><b>Favorites</b> — whole prompts. Click a card to load it into the editor.</li>' +
               '<li><b>Snippets</b> — reusable fragments. Click a card to insert it at the cursor.</li>' +
               '<li><b>Instruct Edit</b> — the live direction thread for this prompt, and your saved sequences.</li>' +

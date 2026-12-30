@@ -142,7 +142,7 @@ You can read and edit both instruction sets under **⚙ AI Setup → Advanced**.
 
 ## Collapsible layout
 
-Two dividers, two panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the wireless targets block and the right panel (Enhance, Favorites, Snippets, Boxes, Instruct Edit) each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
+Two dividers, two panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the wireless targets block and the right panel (Enhance, Favorites, Snippets, Boxes, Replace, Instruct Edit) each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
 
 <div align="center">
 <img src="assets/layout.gif" alt="Collapsible layout: fold the panels away and the editor takes the space" width="840">
@@ -178,6 +178,11 @@ Bounding boxes for each prompt tab, for image models that place people, objects 
 - **Copy boxes from…** takes over the boxes of the Stagehand node or of another tab.
 - With several Stagehand nodes, the one whose Scene field is a wireless target gets the boxes.
 - Drag the panel's left edge, or widen the node, for a larger canvas.
+- When a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box. Words like "A" or "The" do not count as names.
+
+### Replace
+
+Swaps one name for another in the prompt and the box texts, in the current tab or in all tabs. It matches whole words with the same upper and lower case, so "Paul" also changes "Paul's" but not "Paula". LoRAs and the words of Text boxes stay as they are. A tab with an open AI result is skipped.
 
 ### Favorites & Snippets
 
@@ -204,6 +209,8 @@ Bugs and feature requests → [open an issue](https://github.com/pixelpainter/co
 
 ### Unreleased
 
+- **Character names stand out.** A name at the start of a box text is underlined in that tab's prompt, in the color of the box.
+- **Replace tab.** Swap a name in the prompt and the box texts, in the current tab or in all tabs.
 - **The left sidebar is gone.** Its buttons (Enhance, Create Prompt, Image to Prompt, Video to Prompt, Extract from Image) are now in a new **Enhance** tab in the right panel, and the editor gets the freed width. Workflows saved with the old layout open on that tab once.
 - **Boxes per prompt tab.** A new Library tab with a ComfyUI-Stagehand canvas that keeps separate boxes for every prompt tab and sends them to the Stagehand node on Run. The Library column can now be dragged wider than 620 pixels.
 - **Removed the web browsers from the Library.** The Civitai, Genur.art and Workflows tabs are gone, along with the server routes that fetched from those sites. Favorites, Snippets and Instruct Edit stay, and saved entries are untouched. **Image to Prompt** and **Video to Prompt** still work on your own files.
