@@ -44,9 +44,9 @@ EPE replaces the humble prompt textbox with a complete writing environment. Writ
 
 **From media** — **Image to Prompt** captions any image into a usable prompt (vision model required). **Video to Prompt** samples frames from a clip and writes an image prompt. **Extract from Image** pulls an embedded prompt (from embedded workflow) from PNG metadata.
 
-**Library** — Personal **Favorites** and **Snippets** collections, plus your **Instruct Edit** direction thread and saved sequences.
+**Library** — Personal **Favorites** and **Snippets** collections, bounding **Boxes** per prompt tab for [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand), plus your **Instruct Edit** direction thread and saved sequences.
 
-**Collapsible layout** — Fold the Transform rail, the wireless targets block or the Library away and the editor takes back the space. Drag any divider, or click its tab.
+**Collapsible layout** — Fold the wireless targets block or the right panel away and the editor takes back the space. Drag any divider, or click its tab.
 
 **Wireless targets** — Push the prompt into any text widget in your workflow at run time — no wires needed.
 
@@ -106,7 +106,7 @@ ollama pull qwen3-vl
 1. Add the node: double-click the canvas → search **Enhanced Prompt Editor**
 2. Open **⚙ AI Setup** (title bar) and pick your Ollama model
 3. Under **Wireless targets**, click **+ Add target** and select your CLIP Text Encode node(s)
-4. Write a prompt and press **Enhance**, or type a few keywords and press **Create Prompt**
+4. Write a prompt and press **Enhance** in the right panel's **Enhance** tab, or type a few keywords and press **Create Prompt**
 5. Queue — the prompt is injected into your targets automatically on every run
 
 > In-app help lives in the node's **?** button, and the same reference is available offline in [`HELP.md`](HELP.md).
@@ -142,10 +142,10 @@ You can read and edit both instruction sets under **⚙ AI Setup → Advanced**.
 
 ## Collapsible layout
 
-Three dividers, three panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the Transform rail, the wireless targets block and the Library each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
+Two dividers, two panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the wireless targets block and the right panel (Enhance, Favorites, Snippets, Boxes, Instruct Edit) each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
 
 <div align="center">
-<img src="assets/layout.gif" alt="Collapsible layout: fold the rail, the tuning block or the Library away and the editor takes the space" width="840">
+<img src="assets/layout.gif" alt="Collapsible layout: fold the panels away and the editor takes the space" width="840">
 </div>
 
 ## Wireless targets
@@ -167,6 +167,17 @@ Click **+ Add target** and a picker opens listing every text widget in your grap
 </div>
 
 ## Library
+
+### Boxes
+
+Bounding boxes for each prompt tab, for image models that place people, objects and text by position. Needs [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand) and its canvas node in the workflow.
+
+- The panel shows Stagehand's canvas for the current prompt tab. Each tab keeps its own boxes, box texts, LoRAs, picture size and loaded picture, saved with the workflow.
+- **Run** puts the current tab's boxes and picture size into the Stagehand node. All other settings of that node stay as they are, and inputs that are wired keep their wires. **Send on Run** turns this off.
+- A tab without boxes sends an empty canvas once any other tab has boxes. As long as no tab has any, the Stagehand node is left alone.
+- **Copy boxes from…** takes over the boxes of the Stagehand node or of another tab.
+- With several Stagehand nodes, the one whose Scene field is a wireless target gets the boxes.
+- Drag the panel's left edge, or widen the node, for a larger canvas.
 
 ### Favorites & Snippets
 
@@ -193,6 +204,8 @@ Bugs and feature requests → [open an issue](https://github.com/pixelpainter/co
 
 ### Unreleased
 
+- **The left sidebar is gone.** Its buttons (Enhance, Create Prompt, Image to Prompt, Video to Prompt, Extract from Image) are now in a new **Enhance** tab in the right panel, and the editor gets the freed width. Workflows saved with the old layout open on that tab once.
+- **Boxes per prompt tab.** A new Library tab with a ComfyUI-Stagehand canvas that keeps separate boxes for every prompt tab and sends them to the Stagehand node on Run. The Library column can now be dragged wider than 620 pixels.
 - **Removed the web browsers from the Library.** The Civitai, Genur.art and Workflows tabs are gone, along with the server routes that fetched from those sites. Favorites, Snippets and Instruct Edit stay, and saved entries are untouched. **Image to Prompt** and **Video to Prompt** still work on your own files.
 - **Enhance** now uses one instruction set written for MOSS-Image: more detail on what you named, nothing new added, with explicit limb and hand placement between characters. Customised Enhance instructions from earlier versions are no longer used.
 - New **Create Prompt** button builds a full prompt from keywords.

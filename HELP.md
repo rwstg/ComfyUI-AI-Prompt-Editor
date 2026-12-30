@@ -15,7 +15,7 @@
 **1.** Open **⚙ AI Setup** (title bar) and pick your Ollama model.  
 **2.** Under **Wireless targets**, click **+ Add target** and select your CLIP Text Encode node(s).  
 **3.** Write your prompt in the editor, or just a few keywords.  
-**4.** Press **Enhance** to make a prompt more precise, or **Create Prompt** to build one from keywords.  
+**4.** In the right panel's **Enhance** tab, press **Enhance** to make a prompt more precise, or **Create Prompt** to build one from keywords.  
 **5.** Queue your workflow — the prompt is injected into your targets automatically.
 
 > Tip: Enhance adds nothing new to the scene. If you want something in the picture, name it in the prompt first.
@@ -29,6 +29,7 @@ Wireless targets send your prompt into text widgets elsewhere in the workflow �
 
 ## Transform
 
+These buttons are in the **Enhance** tab of the right panel.  
 **Enhance** — rewrites the current tab's prompt for MOSS-Image. It adds detail to the people and things you named, above all poses, hands and who touches what, and is told not to add new people, objects or background items.  
 **Create Prompt** — turns a few keywords into a complete prompt. It may choose a setting, framing and light where you gave none.  
 **Variations** — 3 alternative takes in different styles. Find it under **Options ▾** on a result, and on saved prompts.
@@ -37,6 +38,7 @@ Wireless targets send your prompt into text widgets elsewhere in the workflow �
 
 ## From media
 
+Also in the **Enhance** tab of the right panel.  
 **Image to Prompt** — open any image to describe as a prompt (needs a vision model, e.g. qwen3.5, gemma4).  
 **Video to Prompt** — samples multiple frames from a clip and writes an image prompt from a video.  
 **Extract from Image** — pulls the embedded prompt from a ComfyUI-generated PNG/JPEG/WebP.
@@ -58,11 +60,12 @@ Wireless targets send your prompt into text widgets elsewhere in the workflow �
 **Undo/Redo** — Ctrl+Z / Ctrl+Y; also recalls the prompt from before an AI result.  
 **Find**, **Aa** (case/sort), **Clean** (strip markdown/weights), **Synonyms**, **Flag words** (weak words → replacements), **Wrap**.
 
-**Collapsible layout** — the node is three columns and you choose how many are open. Click the tab on the **Transform** or **Library** divider to fold that column away, or drag its grip to resize. The divider above **Wireless targets** folds that block the same way. The node's minimum width tracks whatever is open, so collapsing both columns leaves a plain editor that takes almost no room on the canvas.
+**Collapsible layout** — click the tab on the divider beside the right panel to fold the panel away, or drag its grip to resize. The divider above **Wireless targets** folds that block the same way. The node's minimum width tracks whatever is open, so collapsing the panel leaves a plain editor that takes almost no room on the canvas.
 
 ## Library
 
 Your saved prompts and fragments, kept in this browser.
+- **Boxes** — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.
 - **Favorites** — whole prompts. Click a card to load it into the editor.
 - **Snippets** — reusable fragments. Click a card to insert it at the cursor.
 - **Instruct Edit** — the live direction thread for this prompt, and your saved sequences.
