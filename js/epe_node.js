@@ -11558,6 +11558,25 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             // round-trips losslessly and a build with a larger MAX gets them
             // back. Reset on every restore — see _epeTabRestore.
             let _overflowTabs = _initTabs.slice(MAX);
+            // Custom tab names. Index-keyed like the tabs themselves and
+            // covering the FULL list, visible plus parked, so every splice
+            // below uses the same index the tab arrays use. "" means "no
+            // custom name" and shows as "Tab N", which keeps renumbering.
+            const NAME_MAX = 10;
+            // Workflow files are hand-editable: anything that is not a short
+            // single-line string is normalised here, by the only reader.
+            const _cleanName = (v) => typeof v === "string"
+              ? Array.from(v.replace(/\s+/g, " ").trim()).slice(0, NAME_MAX).join("").trim() : "";
+            const _readNames = (raw, count) => {
+              const src = Array.isArray(raw) ? raw : [];
+              return Array.from({ length: count }, (_u, k) => _cleanName(src[k]));
+            };
+            let _names = _readNames(props.epe_tab_names, _initTabs.length);
+            const _tabLabel = (i) => _names[i] || ("Tab " + (i + 1));
+            // The open rename field, as a function that closes it, or null.
+            // Anything that moves tab indexes must call _endRename first.
+            let _renameEnd = null;
+            const _endRename = (save) => { if (_renameEnd) _renameEnd(save); };
             // Once per node. `_epeTabRestore` runs on every workflow-tab
             // switch and on every Ctrl+Z of a graph change, so the overflow
             // toast fired over and over with nothing the user could do about
@@ -11600,6 +11619,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // silently deleted by the act of opening the file.
               _epeOwnerNode.properties.epe_tabs = _tabs.concat(_overflowTabs);
               _epeOwnerNode.properties.epe_tab_active = _active;
+              // Only written once something is named, so a workflow that never
+              // uses names is saved exactly as before.
+              if (_names.some(Boolean)) _epeOwnerNode.properties.epe_tab_names = _names.slice();
+              else delete _epeOwnerNode.properties.epe_tab_names;
             };
             // Called by _epePersistPrompt: keep active slot in sync with textarea.
             _epeOwnerNode && (_epeOwnerNode._epeTabSync = () => { _tabs[_active] = textEl.value; _persistTabs(); });
@@ -11716,7 +11739,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   if (typeof _ieThreadSet === "function") _ieThreadSet([], String(i));
                 } catch (_e) {}
                 _persistTabs();
-                try { _toast("Sent to Tab " + (i + 1) + "."); } catch (_e) {}
+                try { _toast("Sent to " + _tabLabel(i) + "."); } catch (_e) {}
               };
 
               // Write into a NEW tab.
@@ -11726,7 +11749,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // the shift persists against a count one too small and deletes
                 // the last parked tab's thread on the way past (B-2).
                 const _at = _tabs.length;
+                _endRename(true);
                 _tabs.push(_txt);
+                _names.splice(_at, 0, "");
                 if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                 if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                 // NO _switchTo — the current tab does not change. That also
@@ -11747,7 +11772,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // is what "Use this" does.
                   const d = document.createElement("div");
                   d.style.cssText = _deadStyle;
-                  const a = document.createElement("span"); a.textContent = "Tab " + (i + 1);
+                  const a = document.createElement("span"); a.textContent = _tabLabel(i);
                   const b = document.createElement("span"); b.textContent = "current";
                   b.style.cssText = "font-size:9px;";
                   d.appendChild(a); d.appendChild(b);
@@ -11756,7 +11781,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 }
                 const r = document.createElement("div");
                 r.style.cssText = _rowStyle;
-                const a = document.createElement("span"); a.textContent = "Tab " + (i + 1);
+                const a = document.createElement("span"); a.textContent = _tabLabel(i);
                 const b = document.createElement("span");
                 b.textContent = (_tabs[i] || "").trim() ? "has a prompt" : "empty";
                 b.style.cssText = "font-size:9px;color:#7d9cb8;";
@@ -11765,7 +11790,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 r.onmouseleave = () => { r.style.background = "rgba(109,184,232,0.08)"; };
                 r.onclick = (ev) => {
                   ev.stopPropagation();
-                  _confirm("Sending to Tab " + (i + 1) + " will overwrite its current prompt.",
+                  _confirm("Sending to " + _tabLabel(i) + " will overwrite its current prompt.",
                            () => _sendTo(i));
                 };
                 pop.appendChild(r);
@@ -11803,7 +11828,67 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               _anchorPopover(pop, anchorEl);
             });
 
+            // Rename in place. The label stays in the layout, hidden, and mirrors
+            // what is typed; the field sits on top of it. So the tab grows with
+            // the text, and closing the field moves nothing — a blur caused by
+            // pressing on ANOTHER tab must not shift that tab from under the
+            // pointer, or rebuild the bar, or the click never lands.
+            const _startRename = (i) => {
+              const lbl = tabBar.children[i] && tabBar.children[i].firstChild;
+              if (!lbl) return;
+              _endRename(true);
+              const host = document.createElement("span");
+              host.style.cssText = "position:relative;display:inline-block;min-width:24px;";
+              const inp = document.createElement("input");
+              inp.type = "text";
+              inp.maxLength = NAME_MAX;
+              inp.spellcheck = false;
+              inp.value = _tabLabel(i);
+              inp.setAttribute("aria-label", "Tab name");
+              inp.style.cssText =
+                "position:absolute;left:-4px;top:-2px;width:calc(100% + 8px);height:calc(100% + 4px);" +
+                "box-sizing:border-box;margin:0;padding:0 3px;font:inherit;color:#e4f1fb;" +
+                "background:#0b0f15;border:1px solid rgba(109,184,232,0.5);border-radius:3px;outline:none;";
+              lbl.replaceWith(host);
+              host.appendChild(lbl); host.appendChild(inp);
+              lbl.style.visibility = "hidden";
+              const end = (save) => {
+                if (_renameEnd !== end) return;    // removing the field blurs it again
+                _renameEnd = null;
+                if (save) {
+                  const v = _cleanName(inp.value);
+                  // Leaving the default text alone is not naming the tab.
+                  _names[i] = v === "Tab " + (i + 1) ? "" : v;
+                  _persistTabs();
+                }
+                lbl.textContent = _tabLabel(i);
+                lbl.style.visibility = "";
+                host.replaceWith(lbl);
+              };
+              _renameEnd = end;
+              inp.oninput = () => { lbl.textContent = inp.value || ("Tab " + (i + 1)); };
+              inp.onblur = () => end(true);
+              inp.onkeydown = (e) => {
+                // Keep the editor's and ComfyUI's shortcuts out of the field.
+                e.stopPropagation();
+                if (e.isComposing) return;         // Enter that confirms an IME candidate
+                if (e.key !== "Enter" && e.key !== "Escape") return;
+                e.preventDefault();
+                end(e.key === "Enter");
+                // Not left on the page: the next Delete would hit the node.
+                textEl.focus();
+              };
+              ["pointerdown", "mousedown", "click", "dblclick"].forEach(ev =>
+                inp.addEventListener(ev, (e) => e.stopPropagation()));
+              inp.focus(); inp.select();
+            };
+            // Double-click is counted here instead of with "dblclick": the first
+            // click on an inactive tab switches to it, which rebuilds the bar and
+            // replaces the element the browser would be counting on.
+            let _lastClick = { i: -1, at: 0 };
+
             const _render = () => {
+              _endRename(false);
               tabBar.innerHTML = "";
               _tabs.forEach((_, i) => {
                 const t = document.createElement("div");
@@ -11817,7 +11902,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   "border:1px solid rgba(109,184,232,0.14);border-bottom:none;border-radius:8px 8px 0 0;" +
                   (on ? "background:#141a24;color:#c2e2f8;font-weight:500;"
                       : "background:#10151d;color:#8ba5be;");
-                const lbl = document.createElement("span"); lbl.textContent = "Tab " + (i + 1);
+                const lbl = document.createElement("span"); lbl.textContent = _tabLabel(i);
+                lbl.style.whiteSpace = "pre";
+                t.title = "Double-click to rename";
                 t.appendChild(lbl);
                 if (_tabs.length > 1) {
                   const x = document.createElement("span"); x.textContent = "✕";
@@ -11848,7 +11935,13 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 }
                 // A click on the ALREADY-ACTIVE tab is not a switch —
                 // without this it auto-discarded an in-progress review.
-                t.onclick = () => { if (i !== _active) _switchTo(i); };
+                t.onclick = () => {
+                  const now = performance.now();
+                  const dbl = _lastClick.i === i && now - _lastClick.at < 500;
+                  _lastClick = dbl ? { i: -1, at: 0 } : { i, at: now };
+                  if (i !== _active) _switchTo(i);
+                  if (dbl) _startRename(i);
+                };
                 tabBar.appendChild(t);
               });
               if (_tabs.length < MAX) {
@@ -11886,7 +11979,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // was still live in memory.) Nothing reads the maps between
                   // the push and the shift.
                   const _at = _tabs.length;
+                  _endRename(true);
                   _tabs.push("");
+                  _names.splice(_at, 0, "");
                   if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                   if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                   _switchTo(_tabs.length - 1);
@@ -11906,6 +12001,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               }
             };
             const _switchTo = (i) => {
+              _endRename(true);
               // A review belongs to the tab it started on — _originalPrompt,
               // the thread snapshot and the chain are single, not per-tab — so
               // it cannot simply be left running across a switch.
@@ -11945,6 +12041,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               _reviewUnpark(String(_active));
             };
             const _closeTab = (i) => {
+              _endRename(true);
+              _lastClick = { i: -1, at: 0 };       // indexes are about to move
               // Closing any tab repaints the editor from saved tab text, so an
               // open review cannot just be left running — same rule as
               // _switchTo. But only the review belonging to the tab being
@@ -11961,7 +12059,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // before _ieThreadsDropTab and _epeUndoDropTab below, which is
               // why it is here and not beside the toast that uses it.
               _lastClosed = {
-                idx: i, text: _tabs[i],
+                idx: i, text: _tabs[i], name: _names[i],
                 thread: (() => {
                   try {
                     return (typeof _ieThreadGet === "function")
@@ -11976,6 +12074,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 })(),
               };
               _tabs.splice(i, 1);
+              _names.splice(i, 1);
               // Undo history and instruct threads are keyed by tab index,
               // so the splice has to move them too — otherwise every tab
               // above the closed one inherits its neighbour's history, and
@@ -12047,7 +12146,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // in another. `_tabs.length` (not length-1) is a legal splice
                 // position: it means append.
                 const _at = Math.max(0, Math.min(_rec.idx, _tabs.length));
+                _endRename(true);
                 _tabs.splice(_at, 0, _rec.text);
+                _names.splice(_at, 0, _rec.name || "");
                 // The close shifted every keyed map down by one; restoring
                 // the tab shifts them back up, or every tab above it keeps
                 // its lower neighbour's undo history and instruct thread
@@ -12282,6 +12383,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // clobbering a surviving tab that had never been touched.
                   // The dispatch below then persisted that mangled array.
                   const _fullTabs = pp.epe_tabs.map(t => typeof t === "string" ? t : "");
+                  // An open rename belongs to the outgoing workflow.
+                  _endRename(false);
+                  const _fullNames = _readNames(pp.epe_tab_names, _fullTabs.length);
                   const _rawActive = parseInt(pp.epe_tab_active, 10);
                   const _origActive = Math.max(0,
                     Math.min(Number.isFinite(_rawActive) ? _rawActive : 0, _fullTabs.length - 1));
@@ -12334,6 +12438,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                       // authoritative for that slot. Overwriting the mirror
                       // with the displaced tail therefore costs nothing.
                       _fullTabs[_origActive] = _fullTabs[MAX - 1];
+                      [_fullNames[_origActive], _fullNames[MAX - 1]] =
+                        [_fullNames[MAX - 1], _fullNames[_origActive]];
                       // B-5: the same permutation, applied to the index-keyed
                       // thread map. Both or neither — a tab and its direction
                       // must never move apart.
@@ -12349,6 +12455,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                     }
                   }
                   _tabs = _fullTabs.slice(0, MAX);
+                  _names = _fullNames;
                   // Parked, not dropped. Reset first: a second restore of a
                   // SMALLER workflow must not keep the previous file's tail.
                   _overflowTabs = _fullTabs.slice(MAX);
@@ -12407,7 +12514,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // This comment used to say "a partial configure — properties
                   // arriving in pieces, which ComfyUI does". It does not; see
                   // the register's verified contract.
+                  _endRename(false);
                   _tabs = [pp.epe_prompt];
+                  _names = [""];
                   _active = 0;
                   if (textEl._epeUndoUseTab) textEl._epeUndoUseTab(0);
                   textEl.value = pp.epe_prompt;
@@ -13183,7 +13292,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             label: "Editor tools",
             html:
               '<div style="line-height:1.8;">' +
-              '<b>Tabs</b> — up to 10 prompts side by side, saved with your workflow.<br>' +
+              '<b>Tabs</b> — up to 10 prompts side by side, saved with your workflow. Double-click a tab to rename it (10 characters); clear the name to go back to the number.<br>' +
               '<b>File ▾</b> — save to Favorites/Snippets, clear, import/export text.<br>' +
               '<b>Undo/Redo</b> — Ctrl+Z / Ctrl+Y; also recalls the prompt from before an AI result.<br>' +
               '<b>Find</b>, <b>Aa</b> (case/sort), <b>Clean</b> (strip markdown/weights), <b>Synonyms</b>, <b>Flag words</b> (weak words → replacements), <b>Wrap</b>.' +
