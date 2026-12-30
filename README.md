@@ -8,8 +8,8 @@
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-31415a?labelColor=1c2431)](LICENSE)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-%E2%98%95-ffdd00?labelColor=1c2431)](https://buymeacoffee.com/pixelpainter)
 
-**A full prompt-writing studio inside a single ComfyUI node** — AI-powered editing, style targeting,
-prompt browsing, and wireless prompt injection, all driven by your local [Ollama](https://ollama.com) models.<br>
+**A full prompt-writing studio inside a single ComfyUI node** — AI-powered editing
+and wireless prompt injection, all driven by your local [Ollama](https://ollama.com) models.<br>
 No cloud APIs. No keys. Nothing leaves your machine.
 
 <img src="EPE_Node.png" alt="Enhanced Prompt Editor node" width="850">
@@ -20,7 +20,7 @@ No cloud APIs. No keys. Nothing leaves your machine.
 
 ## What it does
 
-EPE replaces the humble prompt textbox with a complete writing environment. Write a rough idea, and your local LLM expands it into a rich, diffusion-ready prompt engineered for modern encoders (Flux, Qwen-Image, and similar): subject-first openings, declarative prose, no negations, spatial placement, verbatim quoted text. Then refine it in plain language, aim it at a specific aesthetic, and push it into any node in your workflow — without a single wire.
+EPE replaces the humble prompt textbox with a complete writing environment. Write a prompt or a few keywords, and your local LLM turns it into precise prose for MOSS-Image: clear poses and hand placement, spatial relations in words, verbatim quoted text. Then refine it in plain language and push it into any node in your workflow — without a single wire.
 
 <div align="center">
 <img src="assets/anatomy.png" alt="EPE feature map — one node, nine tools" width="920">
@@ -36,19 +36,17 @@ EPE replaces the humble prompt textbox with a complete writing environment. Writ
 >
 > Full list in the [changelog](#changelog).
 
-**Editor** — Multi-tab prompt editor (up to 10 tabs, persistent across restarts) with undo/redo, version history, find & replace, case/sort/dedupe/trim, cleanup (strip markdown, weights, extra spaces), word wrap, and live word + token counts. **Synonyms** suggests plain and creative alternatives for any selected word; **Flag words** highlights empty quality words ("beautiful", "4k", "masterpiece") and offers one-click replacements.
+**Editor** — Multi-tab prompt editor (up to 10 tabs, double-click to rename, persistent across restarts) with undo/redo, version history, find & replace, case/sort/dedupe/trim, cleanup (strip markdown, weights, extra spaces), word wrap, and live word + token counts. **Synonyms** suggests plain and creative alternatives for any selected word; **Flag words** highlights empty quality words ("beautiful", "4k", "masterpiece") and offers one-click replacements.
 
-**AI transforms** — **Enhance** expands a short idea into a rich prompt. **Variations** writes three distinct aesthetic takes on the same subject. **Inverter** rewrites the prompt into a contrasting aesthetic.
+**AI transforms** — **Enhance** makes your prompt more precise for MOSS-Image without adding anything new to the scene. **Create Prompt** builds a complete prompt from a few keywords. **Variations** (under **Options ▾** on a result) writes three takes in different styles.
 
 **Instruct edit** — Type a change in plain language and the LLM rewrites the prompt around it, with coherent ripple effects: changing gender also updates pronouns, clothing and hair; changing season updates lighting, sky and environment. The result streams into a review window with the original kept alongside it — accept the edits with **Use this**, or **Discard** and nothing is lost. Chain Edits together, each one building on the result before it, and the instruction stays in the box so you can tweak a word and run it again. Every instruction applied joins a running **thread** for that prompt, which gives relative follow-ups like *"dial that back"* something to refer to. Save a chain of edits as a reusable **sequence** and run the whole set against any other prompt in one click.
 
 **From media** — **Image to Prompt** captions any image into a usable prompt (vision model required). **Video to Prompt** samples frames from a clip and writes an image prompt. **Extract from Image** pulls an embedded prompt (from embedded workflow) from PNG metadata.
 
-**Style tuning** — 8 style targets and 6 sliders that reshape the AI's aesthetic vocabulary, not just an appended suffix.
+**Library** — Personal **Favorites** and **Snippets** collections, bounding **Boxes** per prompt tab for [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand), plus your **Instruct Edit** direction thread and saved sequences.
 
-**Library** — Browse prompts from **Civitai** and **Genur.art** with image/video previews, infinite scroll, and one-click Use / Enhance / Variations. Personal **Favorites** and **Snippets** collections, plus a **Workflows** browser.
-
-**Collapsible layout** — Fold the Transform rail, the style tuning block or the Library away and the editor takes back the space. Drag any divider, or click its tab.
+**Collapsible layout** — Fold the wireless targets block or the right panel away and the editor takes back the space. Drag any divider, or click its tab.
 
 **Wireless targets** — Push the prompt into any text widget in your workflow at run time — no wires needed.
 
@@ -86,7 +84,7 @@ Restart ComfyUI after installation.
 | Vision model | Needed only for Image/Video to Prompt (e.g. `qwen3.5`, `gemma4`) |
 | Python `av` | **Optional** — only for Video to Prompt. Install with `pip install "av>=10.0.0,<16"` |
 
-> Model quality matters: larger models follow the style system noticeably better.
+> Model quality matters: larger models follow the instructions noticeably better.
 
 ### Setting up Ollama
 
@@ -108,7 +106,7 @@ ollama pull qwen3-vl
 1. Add the node: double-click the canvas → search **Enhanced Prompt Editor**
 2. Open **⚙ AI Setup** (title bar) and pick your Ollama model
 3. Under **Wireless targets**, click **+ Add target** and select your CLIP Text Encode node(s)
-4. Write a rough idea and press **Enhance**
+4. Write a prompt and press **Enhance** in the right panel's **Enhance** tab, or type a few keywords and press **Create Prompt**
 5. Queue — the prompt is injected into your targets automatically on every run
 
 > In-app help lives in the node's **?** button, and the same reference is available offline in [`HELP.md`](HELP.md).
@@ -133,20 +131,22 @@ Describe the change; the model rewrites the prompt coherently — one instructio
 <img src="assets/instruct.gif" alt="Instruct edit: red hair, then a harvest moon, then wings — each edit builds on the last" width="840">
 </div>
 
-## Style tuning
+## Enhance and Create Prompt
 
-Pick a style target and the AI writes *for* that aesthetic. **Override Off** fills only the gaps your prompt leaves open; **Override On** re-art-directs the look while subjects, poses, and scene stay. Six sliders fine-tune every transform, on top of any style.
+These buttons share one set of rules written for [MOSS-Image](https://github.com/OpenMOSS/MOSS-Image), based on OpenMOSS's own prompt guidance.
 
-<div align="center">
-<img src="assets/style-tuning.png" alt="Style tuning: 8 style targets, override modes, 6 sliders" width="760">
-</div>
+- **Enhance** makes the current tab's prompt more precise. It adds detail to the people and things you named, above all poses, hands and who touches what, and is told never to add new people, objects or background items.
+- **Create Prompt** turns a few keywords into a complete prompt. It may choose a setting, framing and light where you gave none.
+- **Fill [Brackets]** carries out instructions you write inside the prompt, such as `[describe the house in detail]`. Each bracket is replaced with matching text, and everything outside the brackets stays exactly as it is.
+
+You can read and edit all of these instructions under **⚙ AI Setup → Advanced**.
 
 ## Collapsible layout
 
-Three dividers, three panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the Transform rail, the style tuning block and the Library each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
+Two dividers, two panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the wireless targets block and the right panel (Enhance, Favorites, Snippets, Boxes, Replace, Instruct Edit) each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
 
 <div align="center">
-<img src="assets/layout.gif" alt="Collapsible layout: fold the rail, the tuning block or the Library away and the editor takes the space" width="840">
+<img src="assets/layout.gif" alt="Collapsible layout: fold the panels away and the editor takes the space" width="840">
 </div>
 
 ## Wireless targets
@@ -169,23 +169,25 @@ Click **+ Add target** and a picker opens listing every text widget in your grap
 
 ## Library
 
-Search **Civitai** and **Genur.art** without leaving the node — image *and* video results, with infinite scroll. Open any result to see its full prompt on a detail card: **Use** sends it to the main editor, **Enhance** / **Variations** transform it on the spot, and **Save as New** / **Snippets** file it into your collections. The media itself is workable too — **Image to Prompt** (or **Video to Prompt** on video results) writes a fresh prompt from the image using your vision model.
+### Boxes
 
-<div align="center">
-<img src="assets/library.gif" alt="Library: search, open the detail card, Use the prompt, and run Image to Prompt" width="840">
-</div>
+Bounding boxes for each prompt tab, for image models that place people, objects and text by position. Needs [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand) and its canvas node in the workflow.
 
-### Workflows
+- The panel shows Stagehand's canvas for the current prompt tab. Each tab keeps its own boxes, box texts, LoRAs, picture size and loaded picture, saved with the workflow.
+- **Run** puts the current tab's boxes and picture size into the Stagehand node. All other settings of that node stay as they are, and inputs that are wired keep their wires. **Send on Run** turns this off.
+- A tab without boxes sends an empty canvas once any other tab has boxes. As long as no tab has any, the Stagehand node is left alone.
+- **Copy boxes from…** takes over the boxes of the Stagehand node or of another tab.
+- With several Stagehand nodes, the one whose Scene field is a wireless target gets the boxes.
+- Drag the panel's left edge, or widen the node, for a larger canvas.
+- When a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box. Words like "A" or "The" do not count as names.
 
-The **Workflows** tab searches Civitai's ComfyUI workflow listings directly — one click on **⬇ Load Workflow** opens the full node graph in a new canvas tab, ready to queue. Image results can carry workflows too: when a Civitai or Genur.art image has one embedded in its PNG metadata, the **⚡ Workflow** button lights up to load it.
+### Replace
 
-<div align="center">
-<img src="assets/workflows.gif" alt="Workflows: search and load a full ComfyUI graph into a new canvas tab" width="840">
-</div>
+Swaps one name for another in the prompt and the box texts, in the current tab or in all tabs. It matches whole words with the same upper and lower case, so "Paul" also changes "Paul's" but not "Paula". LoRAs and the words of Text boxes stay as they are. A tab with an open AI result is skipped.
 
 ### Favorites & Snippets
 
-Two personal collections: **Favorites** store whole prompts (save from the File ▾ menu or any detail card); **Snippets** are reusable fragments — click one and it drops straight into your prompt.
+Two personal collections: **Favorites** store whole prompts (save from the File ▾ menu); **Snippets** are reusable fragments — click one and it drops straight into your prompt.
 
 <div align="center">
 <img src="assets/favsnips.gif" alt="Favorites store whole prompts; snippets drop fragments into the editor" width="840">
@@ -195,7 +197,7 @@ Two personal collections: **Favorites** store whole prompts (save from the File 
 
 - Everything runs locally — no cloud APIs, no keys
 - The node has no inputs/outputs; wireless targets replace wiring
-- Server routes only accept Ollama addresses on localhost/private networks, refuse fetching internal URLs, and cap upload sizes
+- Server routes only accept Ollama addresses on localhost/private networks, never fetch anything from the web, and cap upload sizes
 - In-app help: click **? Help** in the node's title bar
 
 ## Support
@@ -205,6 +207,19 @@ Bugs and feature requests → [open an issue](https://github.com/pixelpainter/co
 ⭐ If EPE has earned a place in your workflow, a star helps others find it — and I always love a good cup of [coffee](https://buymeacoffee.com/pixelpainter). ☕
 
 ## Changelog
+
+### Unreleased
+
+- **Character names stand out.** A name at the start of a box text is underlined in that tab's prompt, in the color of the box.
+- **Replace tab.** Swap a name in the prompt and the box texts, in the current tab or in all tabs.
+- **The left sidebar is gone.** Its buttons (Enhance, Create Prompt, Image to Prompt, Video to Prompt, Extract from Image) are now in a new **Enhance** tab in the right panel, and the editor gets the freed width. Workflows saved with the old layout open on that tab once.
+- **Boxes per prompt tab.** A new Library tab with a ComfyUI-Stagehand canvas that keeps separate boxes for every prompt tab and sends them to the Stagehand node on Run. The Library column can now be dragged wider than 620 pixels.
+- **Removed the web browsers from the Library.** The Civitai, Genur.art and Workflows tabs are gone, along with the server routes that fetched from those sites. Favorites, Snippets and Instruct Edit stay, and saved entries are untouched. **Image to Prompt** and **Video to Prompt** still work on your own files.
+- **Enhance** now uses one instruction set written for MOSS-Image: more detail on what you named, nothing new added, with explicit limb and hand placement between characters. Customised Enhance instructions from earlier versions are no longer used.
+- New **Create Prompt** button builds a full prompt from keywords.
+- New **Fill [Brackets]** button carries out `[instructions]` written inside the prompt.
+- Works behind reverse proxies that rewrite the host, such as vast.ai.
+- Removed Style tuning (styles, Override and the six sliders) and Inverter. **Variations** moved to **Options ▾** on a result.
 
 ### 1.0.21
 

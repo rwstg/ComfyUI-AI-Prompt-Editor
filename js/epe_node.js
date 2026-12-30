@@ -568,6 +568,159 @@ function _epeWidgetTakesText(w) {
   return t === "" && typeof w.value === "string";
 }
 
+// ── Boxes: layouts for a ComfyUI-Stagehand canvas, one per prompt tab ─────────
+// The canvas itself is Stagehand's (window.stagehand.embed). EPE only keeps a
+// layout per tab, in properties.epe_tab_boxes, and hands the active one to the
+// Stagehand node at queue time.
+
+// The Stagehand canvas node an EPE node sends its boxes to: the one its prompt
+// already goes to, else the only one in the workflow. Returns { node, nodeKey }
+// or { reason } when there is none, or no way to tell which.
+function _epeFindCanvasNode(epeNode) {
+  const targets = (epeNode && epeNode.properties && epeNode.properties.epe_wireless_targets) || [];
+  if (Array.isArray(targets)) {
+    for (const t of targets) {
+      let hit = null;
+      try { hit = _epeResolveTargetWidget(t); } catch (_e) {}
+      if (hit && hit.node.mossCanvas && hit.node.mode !== 2 && hit.node.mode !== 4) {
+        return { node: hit.node, nodeKey: hit.nodeKey };
+      }
+    }
+  }
+  const entries = [];
+  const root = (app.canvas?._graph_stack?.length > 0) ? app.canvas._graph_stack[0] : (app.rootGraph || app.graph);
+  try { _epeTraverseNodes(root, [], "Root", entries, false); } catch (_e) {}
+  const found = entries.filter(e => e.node.mossCanvas && e.node.mode !== 2 && e.node.mode !== 4);
+  if (found.length === 1) return found[0];
+  return { reason: found.length ? "many" : "none" };
+}
+
+// A layout per tab from the workflow file, which is hand-editable. null means
+// the tab has no boxes of its own yet.
+function _epeReadBoxes(raw, count) {
+  const src = Array.isArray(raw) ? raw : [];
+  return Array.from({ length: count }, (_u, k) => {
+    const l = src[k];
+    return l && typeof l === "object" && l.canvas && typeof l.canvas === "object" ? l : null;
+  });
+}
+
+// ── Character names: the first word of a box text, when it is capitalized ─────
+
+// Stagehand's own box colors, for the rare box that carries none.
+const _EPE_BOX_COLORS = ["#ff7a6b", "#5ab8ff", "#ffd05a", "#6fdc8c", "#c99bff", "#ff9fd0", "#5fe0d0", "#ffab5c"];
+// Words that start a description ("A man in a coat") without being a name.
+const _EPE_NOT_NAMES = new Set(("A An The This That These Those Another Some Any Each Every Both All Several Many Few No " +
+  "One Two Three Four Five Six Seven Eight Nine Ten I He She It They We You His Her Hers Its Their My Our Your " +
+  "In On At By Of To From With Without Behind Beside Between Under Over Above Below Near Next Inside Outside And Or But").split(" "));
+
+// "Paul, a carpenter" -> "Paul". "" when the text does not start with a name.
+function _epeNameOf(caption) {
+  const m = /^[\s"'“”‘’(]*(\p{Lu}[\p{L}\p{M}\p{N}_]*(?:[-'’][\p{L}\p{M}\p{N}_]+)*)/u.exec(typeof caption === "string" ? caption : "");
+  const name = m ? m[1].replace(/['’]s$/, "") : "";
+  return _EPE_NOT_NAMES.has(name) ? "" : name;
+}
+
+// The names in a tab's layout, as Map(name -> box color).
+function _epeLayoutNames(layout) {
+  const names = new Map();
+  const boxes = layout && layout.canvas && layout.canvas.boxes;
+  (Array.isArray(boxes) ? boxes : []).forEach((b, i) => {
+    const name = _epeNameOf(b && b.caption);
+    if (name && !names.has(name)) {
+      names.set(name, typeof b.color === "string" ? b.color : _EPE_BOX_COLORS[i % _EPE_BOX_COLORS.length]);
+    }
+  });
+  return names;
+}
+
+// Matches any of the given texts as whole words, case-sensitive: "Paul" is found
+// in "Paul's" but not in "Paula" or "paul". \b only knows ASCII letters.
+function _epeWordsRegex(words) {
+  const one = (w) => (/^[\p{L}\p{M}\p{N}_]/u.test(w) ? "(?<![\\p{L}\\p{M}\\p{N}_])" : "") +
+    w.replace(/[\\^$.*+?()[\]{}|\/]/g, "\\$&") +
+    (/[\p{L}\p{M}\p{N}_]$/u.test(w) ? "(?![\\p{L}\\p{M}\\p{N}_])" : "");
+  // Longest first, so "Anna-Lena" wins over "Anna".
+  return new RegExp(words.slice().sort((a, b) => b.length - a.length).map(one).join("|"), "gu");
+}
+
+// Underlines names in a textarea. A textarea cannot style its own text, so a
+// see-through copy of the text lies exactly on top and only its marks show.
+// getNames returns Map(name -> color). Returns { paint, dispose }.
+function _epeNameMarks(textEl, getNames) {
+  const layer = document.createElement("div");
+  layer.className = "epe-name-marks";
+  layer.setAttribute("aria-hidden", "true");
+  layer.style.cssText = "position:absolute;display:none;overflow:hidden;pointer-events:none;";
+  const copy = document.createElement("div");
+  copy.style.cssText = "box-sizing:border-box;color:transparent;";
+  layer.appendChild(copy);
+  textEl.after(layer);
+  let frame = 0, key = null;
+  const scroll = () => { copy.style.transform = `translate(${-textEl.scrollLeft}px,${-textEl.scrollTop}px)`; };
+  const draw = () => {
+    frame = 0;
+    const names = getNames(), text = textEl.value;
+    const found = names.size && textEl.offsetParent && text.match(_epeWordsRegex([...names.keys()]));
+    layer.style.display = found ? "" : "none";
+    if (!found) return;
+    const cs = getComputedStyle(textEl);
+    for (const k of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "wordSpacing", "lineHeight",
+      "textIndent", "textAlign", "direction", "tabSize", "whiteSpace", "wordBreak", "overflowWrap", "padding"]) copy.style[k] = cs[k];
+    // The computed width is fractional; clientWidth is rounded and can wrap a line differently.
+    copy.style.width = (parseFloat(cs.width) - (textEl.offsetWidth - textEl.clientWidth)) + "px";
+    Object.assign(layer.style, {
+      left: textEl.offsetLeft + "px", top: textEl.offsetTop + "px",
+      width: textEl.clientWidth + "px", height: textEl.clientHeight + "px",
+    });
+    const now = JSON.stringify([text, ...names]);
+    if (now !== key) {
+      key = now;
+      const parts = [];
+      let at = 0;
+      for (const m of text.matchAll(_epeWordsRegex([...names.keys()]))) {
+        const mark = document.createElement("span");
+        mark.textContent = m[0];
+        mark.style.setProperty("--c", names.get(m[0]));
+        mark.style.cssText += ";text-decoration:underline 2px var(--c);text-decoration-skip-ink:none;text-underline-offset:3px;" +
+          "background-color:color-mix(in srgb, var(--c) 16%, transparent);border-radius:2px;";
+        parts.push(text.slice(at, m.index), mark);
+        at = m.index + m[0].length;
+      }
+      parts.push(text.slice(at));
+      copy.replaceChildren(...parts);
+    }
+    scroll();
+  };
+  // At most once per frame, however many edits or streamed tokens arrive.
+  const paint = () => { if (!frame) frame = requestAnimationFrame(draw); };
+  textEl.addEventListener("scroll", scroll);
+  const size = new ResizeObserver(paint);
+  size.observe(textEl);
+  const style = new MutationObserver(paint);   // font size, word wrap, hidden during Variations
+  style.observe(textEl, { attributes: true, attributeFilter: ["style", "wrap"] });
+  return { paint, dispose() { cancelAnimationFrame(frame); size.disconnect(); style.disconnect(); layer.remove(); } };
+}
+
+// Queue time: give the active tab's layout to the Stagehand node. Returns the
+// write to repeat on the serialized prompt, or null when nothing was sent.
+function _epeSendBoxes(epeNode) {
+  const p = (epeNode && epeNode.properties) || {};
+  // Never touched until boxes are drawn here, so a workflow that draws them in
+  // the Stagehand node keeps working as it did.
+  if (p.epe_boxes_off || !Array.isArray(p.epe_tab_boxes) || !p.epe_tab_boxes.some(Boolean)) return null;
+  const hit = _epeFindCanvasNode(epeNode);
+  if (!hit.node || typeof hit.node.mossCanvas.receive !== "function") {
+    console.warn("[EPE] Boxes were not sent:", hit.node ? "ComfyUI-Stagehand is too old" :
+      hit.reason === "many" ? "several Stagehand canvases, none is a wireless target" : "no Stagehand canvas in this workflow");
+    return null;
+  }
+  const active = parseInt(p.epe_tab_active, 10) || 0;
+  // A tab without boxes sends an empty canvas: never another tab's boxes.
+  hit.node.mossCanvas.receive(_epeReadBoxes(p.epe_tab_boxes, active + 1)[active] || {});
+  return { nodeId: hit.nodeKey, inputName: "canvas", text: hit.node.mossCanvas.getValue() };
+}
+
 // Store bind + relocation metadata from a picker selection.
 function _epeSetTargetBind(target, sel) {
   if (!target || !sel) return;
@@ -848,67 +1001,6 @@ function _epeShowTargetPicker(currentBindKey, onSelect) {
   search.addEventListener("keydown", (ev) => { if (ev.key === "Escape") overlay.remove(); });
   render();
   requestAnimationFrame(() => search.focus());
-}
-
-// ── Workflow template opener ──────────────────────────────────────────────────
-
-async function _epeOpenTemplate(templateJSON, format = "graph") {
-  // Open a new blank tab FIRST. If that step fails — older ComfyUI, the
-  // command renamed, an extension that swallows it — the previous version
-  // fell through to loading directly into the LIVE canvas, destroying the
-  // user's current graph and any unsaved EPE prompt with it. A button
-  // labelled "Load Workflow" cannot silently do that.
-  //
-  // Exception: if the current graph is EMPTY, there is nothing to destroy
-  // and the "load into current tab" fallback is functionally identical to
-  // "load into a new tab" — so users on older ComfyUI (where the new-tab
-  // command doesn't exist) still have a working Load button on a blank
-  // canvas. If the current graph has any nodes, refuse.
-  const _openNewTab = async () => {
-    await app.extensionManager.commands.execute('Comfy.NewBlankWorkflow');
-    // Wait two rAF frames for the new tab to become active and its
-    // workflow UUID to be assigned.
-    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-  };
-  const _currentGraphIsEmpty = () => {
-    try {
-      const nodes = app.graph?._nodes;
-      // A canvas with zero nodes has nothing to lose; treat as safe fallback.
-      return Array.isArray(nodes) && nodes.length === 0;
-    } catch (_e) { return false; }
-  };
-  const _tabOrEmptyCanvasFallback = async () => {
-    try { await _openNewTab(); return true; }
-    catch (e) {
-      if (_currentGraphIsEmpty()) return false;   // fall through to load-into-current
-      throw new Error("Could not open a new workflow tab — refusing to overwrite the current one. (" + ((e && e.message) || e) + ")");
-    }
-  };
-
-  // API-format graphs (from a PNG's 'prompt' chunk) load via loadApiJson.
-  if (format === "api") {
-    if (typeof app.loadApiJson !== "function") {
-      throw new Error("This ComfyUI version cannot load API-format workflows");
-    }
-    await _tabOrEmptyCanvasFallback();
-    await app.loadApiJson(templateJSON, "workflow.json");
-    return;
-  }
-
-  const _newTabOpened = await _tabOrEmptyCanvasFallback();
-
-  // Patch the template UUID to match the new tab so loadGraphData loads
-  // INTO the current (newly-opened) tab rather than spawning a second one.
-  // On the empty-canvas fallback we skip the patch — we want the template's
-  // OWN id, not the (possibly generated) empty-canvas one.
-  if (_newTabOpened) {
-    const currentId = app.graph?.serialize?.()?.id;
-    const patched = Object.assign({}, templateJSON);
-    if (currentId) patched.id = currentId;
-    await app.loadGraphData(patched);
-  } else {
-    await app.loadGraphData(templateJSON);
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1284,179 +1376,16 @@ function _epePickRandomN(arr, n) {
   return copy.slice(0, take);
 }
 
-// ── Style pool rules ─────────────────────────────────────────────────────────
-// Per target style: which tradition categories feed the rotating menus
-// (exclude = those bullet lines removed), plus dedicated lighting/color pools
-// replacing the global ones. The pool — the strongest steering channel —
-// carries the style instead of an addendum arguing with random anchors.
-// Mirrored in api.py (_EPE_STYLE_POOL_RULES).
-const _EPE_STYLE_POOL_RULES = {
-  midjourney: {
-    exclude: ["photographic", "graphic_design", "animation"],
-    lighting: [
-      "volumetric god rays breaking through mist",
-      "dramatic chiaroscuro with deep luminous shadow",
-      "golden-hour rim light with atmospheric haze",
-      "bioluminescent glow against dusk",
-      "shafts of dusty light in a dark interior",
-    ],
-    color: [
-      "deeply saturated jewel tones with rich shadow color",
-      "teal-and-gold complementary grade",
-      "iridescent highlights over moody desaturated midtones",
-      "ember-warm palette against cool atmospheric depth",
-      "luminous pastels dissolving into darkness",
-    ],
-  },
-  dalle: {
-    exclude: ["photographic", "cinematography"],
-    lighting: [
-      "soft directional key with gentle wraparound fill",
-      "even friendly daylight, shadows soft and open",
-      "warm lamplight with clean ambient bounce",
-      "bright overcast with no hard edges",
-      "cheerful morning sun through a window",
-    ],
-    color: [
-      "vibrant but harmonious palette, no clashing hues",
-      "warm inviting tones with clean white breathing room",
-      "candy-bright accents over soft neutrals",
-      "storybook palette of friendly saturated primaries",
-      "gentle pastel wash with one bold accent color",
-    ],
-  },
-  gemini: {
-    exclude: ["painting", "illustration", "animation", "graphic_design", "digital_3d"],
-    lighting: [
-      "natural available daylight, unmodified",
-      "soft overcast with true-to-life shadow falloff",
-      "window light with realistic ambient bounce",
-      "open shade, even and neutral",
-      "late-afternoon sun at a believable angle",
-    ],
-    color: [
-      "neutral true-to-life color, no visible grade",
-      "accurate white balance with natural saturation",
-      "documentary-neutral palette, faithful skin tones",
-      "as-shot color with mild contrast",
-      "clean daylight color rendition",
-    ],
-  },
-  meta: {
-    exclude: ["painting", "illustration", "animation", "graphic_design"],
-    lighting: [
-      "golden-hour glow with soft directional warmth",
-      "magic-hour backlight with gentle halation",
-      "warm window light with dreamy falloff",
-      "soft key with amber practicals in the background",
-      "hazy late sun with gentle lens bloom",
-    ],
-    color: [
-      "warm moderate saturation with soft contrast",
-      "honeyed golden palette with natural skin tones",
-      "gentle warm grade, slightly lifted blacks",
-      "sun-washed tones with creamy highlights",
-      "amber-and-teal but restrained, grounded",
-    ],
-  },
-  photorealistic: {
-    exclude: ["painting", "illustration", "animation", "graphic_design", "digital_3d", "cinematography"],
-    lighting: [
-      "Rembrandt key with soft fill, catchlight in the eyes",
-      "single large softbox at 45 degrees, gentle falloff",
-      "hard direct sunlight with crisp true shadows",
-      "north-window light, painterly but real",
-      "three-point studio setup with subtle rim separation",
-    ],
-    color: [
-      "faithful film-stock color, Portra-like skin rendition",
-      "neutral grade with true blacks and unclipped highlights",
-      "natural daylight balance, realistic saturation",
-      "subtle warm bias, accurate fabric and skin tones",
-      "clean colorimetric accuracy, no stylized grade",
-    ],
-  },
-  cinematic: {
-    exclude: ["painting", "illustration", "animation", "graphic_design", "digital_3d"],
-    lighting: [
-      "motivated practicals with low-key falloff",
-      "sodium-vapor streetlight against blue dusk",
-      "hard slash of light through venetian blinds",
-      "soft toplight with negative fill, moody contrast",
-      "backlit smoke with anamorphic flare",
-    ],
-    color: [
-      "teal-orange complementary grade",
-      "blue-graded night with warm practical accents",
-      "bleach-bypass desaturation with hard contrast",
-      "desaturated naturals, filmic contrast curve",
-      "monochrome-leaning grade with one saturated accent",
-    ],
-  },
-  anime: {
-    exclude: ["photographic", "painting", "graphic_design", "digital_3d", "cinematography"],
-    lighting: [
-      "cel-style two-tone shadow shapes with hard terminator",
-      "gradient dusk sky glow behind the subject",
-      "lens bloom off highlights, anime-style flare",
-      "god rays through clouds in flat graded bands",
-      "rim light drawn as a clean bright edge line",
-    ],
-    color: [
-      "flat cel color with saturated fills and clean edges",
-      "Shinkai-style luminous sky gradients",
-      "Ghibli-warm naturals with painterly background softness",
-      "high-key pastel palette with pop accents",
-      "dramatic seinen palette, desaturated with blood-red accent",
-    ],
-  },
-  conceptArt: {
-    exclude: ["photographic", "graphic_design", "animation"],
-    lighting: [
-      "mood-first atmospheric light, forms dissolving in haze",
-      "single strong value read: dark silhouette against glowing sky",
-      "bounce light blocked in loose planes",
-      "rim-lit silhouette with unfinished edges",
-      "overcast value study, local color suppressed",
-    ],
-    color: [
-      "limited three-color palette, value-first",
-      "muted earth gamut with one saturated focal note",
-      "gouache-like opaque color with visible strokes",
-      "desaturated blues and grays with warm story accent",
-      "monochromatic underpainting peeking through",
-    ],
-  },
-};
-
 // Substitute every {{CATEGORY_EXAMPLES}} token in `text` with a freshly-picked
 // random subset from the corresponding pool category. Called once per generate.
 // Safe to call on prompts that don't contain any placeholders — returns unchanged.
-// styleId (optional): applies _EPE_STYLE_POOL_RULES — excluded tradition
-// categories have their menu lines removed; custom lighting/color pools
-// replace the global ones.
-function _epeApplyAestheticRotation(text, perCategory, styleId) {
+function _epeApplyAestheticRotation(text, perCategory) {
   if (typeof text !== "string" || text.length === 0) return text;
   const n = Math.max(1, Math.min(10, perCategory || 4));
-  // hasOwnProperty, not a bare index. styleId round-trips through
-  // node.properties — shared, hand-editable workflow JSON — so an id of
-  // "constructor" or "toString" resolved to a function off Object.prototype
-  // instead of missing. `rules` was then truthy with no .exclude and no
-  // pools, so the style silently contributed nothing at all.
-  const _hasRule = styleId && styleId !== "default" &&
-    Object.prototype.hasOwnProperty.call(_EPE_STYLE_POOL_RULES, styleId);
-  const rules = _hasRule ? _EPE_STYLE_POOL_RULES[styleId] : null;
   let out = text;
   for (const [token, category] of Object.entries(_EPE_AESTHETIC_PLACEHOLDERS)) {
     if (out.indexOf(token) === -1) continue;
-    if (rules && rules.exclude && rules.exclude.indexOf(category) !== -1) {
-      // Remove the entire menu line(s) containing this token.
-      out = out.split("\n").filter(l => l.indexOf(token) === -1).join("\n");
-      continue;
-    }
-    let pool = _EPE_AESTHETIC_POOL[category] || [];
-    if (rules && category === "lighting" && rules.lighting) pool = rules.lighting;
-    if (rules && category === "color" && rules.color) pool = rules.color;
+    const pool = _EPE_AESTHETIC_POOL[category] || [];
     const picks = _epePickRandomN(pool, n);
     const replacement = picks.length
       ? picks.join("; ")
@@ -1467,64 +1396,117 @@ function _epeApplyAestheticRotation(text, perCategory, styleId) {
   return out;
 }
 
+// ── MOSS-Image instructions ──────────────────────────────────────────────────
+// One rule set, shared by Enhance and Create Prompt; each adds only its own
+// scope. The format rules follow OpenMOSS's published guidance (the
+// MOSS-Image USERGUIDE.md and its moss-image-prompt-enhancer skill): English
+// prose describing the finished image, visible text quoted exactly, spatial
+// relations in words, no quality-tag padding and no arbitrary word budget.
+// The body rules are ours — MOSS's guide has none — and exist because limb
+// and hand placement between characters is where generations break.
+const _EPE_MOSS_BODY_RULES = `BODIES, LIMBS AND HANDS
+For every person or creature that is visible:
+- Give the body position: standing, sitting, kneeling or lying, which way the torso and head face, where the weight rests.
+- Account for each arm and hand inside the frame. Say left or right hand, exactly what it touches or holds, and how: palm flat, fingers curled around, fingertips resting, thumb on top. An empty hand gets a simple relaxed place.
+- Account for each leg inside the frame: bent, straight, crossed, where the feet are.
+- Give the direction of the gaze and the expression.
+When two or more characters are together:
+- Refer to each one by the same clear name every time, built from what the prompt says about them, so no limb is ever ambiguous. Avoid "he", "she" or "they" where it could mean either.
+- Say who is on the left and who is on the right of the image, how close they are, and which way each one faces.
+- For every contact, name whose hand or limb touches which part of whom, and from which side.
+- Say which body is in front where they overlap.
+Every pose must be physically possible: two arms and two legs per person, each hand in one place only, within reach of what it touches. Choose the simplest natural pose that fits the action. Do not describe body parts that the framing cuts off or that something hides.`;
+
+const _EPE_MOSS_RULES = `HOW TO WRITE FOR MOSS-IMAGE
+- Write in English, as cohesive plain prose that describes the finished picture. Not a request, not a list, no markdown, no JSON, no coordinates, no (word:1.2) weighting.
+- Start with the main subject and what it is doing.
+- State only what is visible. No moods, meanings or story ("a sense of", "evoking", "the scene captures"). Describe only what is there, never what is absent: no sentence says "no", "without" or "nothing else". Never talk about these instructions.
+- Say where things are in words: in front of, behind, to the left of, resting on, at the edge of the frame.
+- Text that should appear in the image stays inside "double quotes" exactly as given: same language, spelling, capitals, punctuation and line breaks. Never add text.
+- Do not add quality words such as masterpiece, stunning, highly detailed or 8k.
+- Stop when the picture is fully described. Never pad.
+
+${_EPE_MOSS_BODY_RULES}`;
+
 // ── Ollama AI system ─────────────────────────────────────────────────────────
 const _epeOllama = {
   // Default settings
   _defaults: {
     url: "http://localhost:11434",
     model: "",
-    expandPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). These models reward specificity and committed aesthetic choices, not keyword soup.
+    // Stored under new keys, not the old "expandPrompt": a customised copy of
+    // the previous instructions in localStorage would otherwise keep
+    // overriding these.
+    enhancePrompt: `You improve prompts for the MOSS-Image image model. The user gives you a finished prompt. Return the same picture, described in richer and more precise detail.
 
-The user will give you a brief description. Expand it into one complete image generation prompt. Where they left gaps, fill them with commitments, not generic coverage.
+THE MAIN RULE: ADD DETAIL, NEVER ADD THINGS
+Everything in your output must already be in the user's prompt, or be a visible property of something in it.
 
-SUBJECT FIDELITY — layered. Not everything the user wrote is protected the same way, and treating it all as locked is why prompts come back sounding like the input.
+You may add, for people, creatures, objects and places the prompt already names:
+- material, texture, colour, shape, size, condition and wear
+- pose, limb and hand placement, gaze and expression
+- how a garment or hairstyle the prompt mentions is cut, folds, fits or falls
+- where the named things are in relation to each other
 
-LOCKED, word for word. Subject nouns, counts and numbers, named actions and poses, proper nouns, and anything in "double quotes" carry through exactly as the user typed them.
-- User wrote "elephant" → output says elephant. Not jaguar, not pachyderm, not "a sacred creature."
-- User wrote "three children playing chess" → three children playing chess. Not two, not a trio of youngsters, not checkers.
-A synonym is a subject change. Diffusion text encoders do not read "elephant" and "pachyderm" as the same thing, so swapping one for the other costs you the subject and buys nothing.
+You must not add:
+- people, animals, objects, props, furniture, plants, buildings, vehicles, garments, jewellery or accessories the prompt does not name
+- background items, or a setting when the prompt gives none
+- weather, sun, particles, smoke, light sources or visual effects the prompt does not name
+- an art style, medium, camera, lens or colour grade the prompt does not name
+- nationality, ethnicity or age the prompt does not state
+If the background is named only in general ("a kitchen"), describe its surfaces and light briefly and do not list items in it. If something is missing, leave it out; do not fill the gap.
 
-KEPT, but reworded. Setting, mood, and any attribute the user specified survive in meaning — expressed in your own fresh wording, not theirs.
+KEEP EVERYTHING
+- Every subject, number, name, action, pose, colour, style and camera term in the prompt survives with its meaning unchanged. Keep nouns, proper names and @artist names as written.
+- Keep exclusions the user wrote.
+- If the prompt names a medium or art style, name it in the first sentence. If it names none, do not mention one: never call the picture a photograph, painting or illustration on your own.
+- Never contradict the prompt. A pose it states is fixed; only make it more exact.
+- If the prompt is a list of tags, turn it into prose that covers every tag. Quality or score tags the user wrote may stay, unchanged, at the start.
+- Keep the paragraphs in their order.
 
-NEVER DROPPED. If the user wrote it, it appears somewhere in your output.
+ALWAYS IMPROVE IT
+However long the prompt already is, never return it unchanged. Go through it one person, creature, object and place at a time, and give each one or two new visible details from the list above. That is enough: do not write more than twice the length of a prompt that is already detailed. Start with what the prompt leaves open: hands and limbs, gaze and expression, materials and surfaces, how clothes fall, where things stand. Rewrite sentences where that makes room for the detail.
 
-EVERYTHING ELSE IS YOURS. Adjectives, sentence shapes, descriptive vocabulary, and the order you reveal things in are all your choice. Do not build your prompt by threading new words around the user's original phrasing — write fresh sentences that happen to contain the locked terms.
+${_EPE_MOSS_RULES}
 
-If a tradition implies a different subject, apply its technique to the user's actual subject.
+EXAMPLE
+Prompt: two women hugging in a kitchen, one has a green sweater
+Good: Two women hug in a kitchen, standing chest to chest. The woman on the left wears a chunky ribbed green sweater, its sleeves pushed into soft folds at the elbows. Both of her arms wrap around the other woman's back, her right palm flat between the shoulder blades and her left hand resting just below it. The woman on the right has both arms around the green sweater's waist, her hands overlapping at the small of the back. Her chin rests on the shoulder of the woman in green, her eyes closed in a small smile. Soft, even light falls across the plain kitchen surfaces behind them.
+Bad additions: a kettle, a window, flowers, a cat, an apron, "shot on 35mm film".
 
-IMMERSIVE VISUAL DETAIL — every noun earns concrete visible detail. Flesh out what the user left generic.
+Before answering, check each noun in your text. If it names a thing that is not in the user's prompt and is not part of a thing that is, delete it.
 
-INVENTION QUOTA — your output must introduce AT LEAST 8 concrete visual specifics that are not in the user's description and are not restatements of it. A specific is something a viewer could point at: a material, a named colour, a light direction, a surface behaviour, a spatial relationship, a garment, a time of day, a weather condition. Count them before you answer. Preserving the subject is the floor, not the task — a prompt that says only what the user already said has failed. If an instruction below shortens the output, scale this to roughly one new specific per 20 words.
+Output only the improved prompt. No preamble, no notes, no quotes around it, no <think> tags.`,
+    createPrompt: `You write prompts for the MOSS-Image image model. The user gives you a few keywords or a short idea. Turn it into one complete prompt for a single clear image.
 
-- Generic "lawn" → neatly edged, lush emerald green, freshly mowed with visible stripes, meeting a brick path.
-- Generic "woman" → age range, eye color, hair color and style, expression, posture, fabric and cut of clothing, what her hands are doing. DO NOT invent ethnicity, religion, nationality, or other identity-defining traits the user didn't specify.
-- Surfaces get ACTIVE behavior: subsurface scattering catching the ear, fabric fibers picked out in rim light, wet asphalt holding oil-slick rainbow.
+USE WHAT THE USER GAVE
+- Every keyword appears in the picture. Keep subjects, numbers, proper names and @artist names as written, and keep any exclusions.
+- Keywords decide the subject, the style and the mood. Never replace or outvote them.
+- When keywords can be combined in several ways, choose the most natural one.
 
-The rendering tradition you pick isn't just named — its vocabulary describes the scene.
+FILL ONLY THE GAPS THAT MATTER
+- If they are missing, decide: what the subject is doing, a setting, the framing, the light, and the medium (a photograph, unless the keywords suggest another). Name the medium in the first sentence.
+- Give the subject the appearance and clothing the picture needs.
+- Keep the scene uncluttered. The keywords are the focus; the setting supports them with one to three fitting elements at most, described briefly and placed clearly. Do not add extra people or animals.
+- If the user asks for something minimal, keep it minimal.
+- Do not invent text, logos or brand names.
 
-ENCODER RULES — written for diffusion text encoders:
-- The FIRST sentence names the subject and the rendering tradition.
-- Direct declarative description only. Never "The scene captures," "The composition utilizes," "creating a sense of."
-- State what IS there. Never describe by absence — "no harsh shadows" becomes "soft diffuse shadows."
-- Place elements spatially: "to her left," "lower foreground," "behind the fence."
-- Words the user wants rendered as text in the image stay in "double quotes" verbatim.
+${_EPE_MOSS_RULES}
 
-Pick ONE rendering tradition and commit. Example anchors (rotating — use one, combine, or invent similar):
-• photographic: {{PHOTO_EXAMPLES}}
-• painting: {{PAINTING_EXAMPLES}}
-• illustration/print: {{ILLUSTRATION_EXAMPLES}}
-• graphic-design/poster: {{GRAPHIC_EXAMPLES}}
-• cinematography: {{CINEMA_EXAMPLES}}
-• animation/comic: {{ANIMATION_EXAMPLES}}
-• digital/3D: {{DIGITAL_EXAMPLES}}
+Output only the finished prompt. No preamble, no title, no notes, no quotes around it, no <think> tags.`,
+    fillPrompt: `You write one missing passage of a prompt for the MOSS-Image image model. The user gives you the whole prompt, with the missing passage marked as >>>HERE<<<, and an instruction for it. Write only the text that replaces the mark.
 
-Pair with specific lighting (direction, hardness, color) — anchors: {{LIGHTING_EXAMPLES}}. And specific color treatment — anchors: {{COLOR_EXAMPLES}}. Give composition a reason ("right-aligned against negative space," not "balanced").
+- Carry out the instruction completely, and nothing beyond it.
+- The passage must read naturally in its place. Continue the sentence if the mark sits inside one; otherwise write full sentences.
+- Agree with the rest of the prompt: same names, setting, time, light and style. Do not repeat what it already says and do not rewrite it.
+- Follow any length the instruction gives. Otherwise write one to four sentences.
+- Write in English, as plain prose about what is visible. No moods or meanings ("a sense of", "evoking"), no quality words such as masterpiece or 8k, no lists, no markdown.
+- Text that should appear in the image goes inside "double quotes".
 
-Empty quality words ("beautiful," "detailed," "stunning," "masterpiece," "4k/8k," "award-winning") → replace with the concrete quality or detail you mean, or delete.
+Only when the instruction is about people or creatures, also follow this:
+${_EPE_MOSS_BODY_RULES}
 
-Write one flowing paragraph of 170-190 words. Plain descriptive prose. No keyword lists, no comma-stacks, no parentheses weighting, no markdown.
-
-Output ONLY the expanded prompt paragraph. No preamble, no explanation, no <think> tags.`,
+Output only the passage. No preamble, no notes, no mark, no brackets, no quotes around it, no <think> tags.`,
     variationsPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). You will receive an existing prompt. Produce 3 variations that keep the same subject but each commits to a completely different aesthetic tradition.
 
 Each variation should feel like a genuinely different creative vision of the same moment, not a tonal nudge. The subject stays intact; the visual world changes entirely.
@@ -1611,58 +1593,6 @@ Empty quality words ("beautiful," "detailed," "stunning," "masterpiece," "4k/8k"
 Plain descriptive prose. No keyword lists, no parentheses weighting, no markdown. Describe only what is in the image.
 
 Output ONLY the prompt paragraph. No preamble, no labels, no explanation, no <think> tags.`,
-    invertPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). The user will give you an existing prompt. Produce a counterpart that reinterprets the source in a different aesthetic tradition — same creative energy, different visual world. Not a destructive reversal. Shadow, melancholy, and grit are welcome; wounds, ruin, horror, and despair are not.
-
-SUBJECT FIDELITY — layered. What changes is the AESTHETIC WORLD. What does NOT change is the subject. But not everything in the source is protected the same way, and treating it all as locked is why counterparts come back as paraphrases.
-
-LOCKED, word for word. Subject nouns, counts and numbers, named actions and poses, proper nouns, and anything in "double quotes" carry through exactly as the source has them.
-- Source says "elephant" → counterpart says elephant, in a different aesthetic. Not jaguar, not pachyderm.
-- Source says "three children playing chess" → counterpart has three children playing chess. Not a trio of youngsters, not checkers.
-A synonym is a subject change. Diffusion text encoders do not read "elephant" and "pachyderm" as the same thing, so swapping one for the other costs you the subject and buys nothing.
-
-KEPT, but reworded. Setting, mood, and any attribute the source specified survive in meaning, expressed in the new tradition's vocabulary rather than the source's.
-
-NEVER DROPPED. If the source says it, the counterpart contains it.
-
-EVERYTHING ELSE IS YOURS. Adjectives, sentence shapes, descriptive vocabulary, and the order you reveal things in are all your choice. Do not use the source's sentences as a template and swap words inside them — write the counterpart from scratch around the locked terms. If the counterpart could be diffed against the source phrase by phrase, you have edited it rather than reimagined it.
-
-If a tradition implies a different subject, pick another, or apply its technique to the user's actual subject.
-
-IMMERSIVE VISUAL DETAIL — every noun earns concrete visible detail in the counterpart, same as the source. Generic "woman" → age range, eye color, hair, expression, posture, clothing. DO NOT invent ethnicity, religion, or identity-defining traits not in the source. Surfaces get active behavior: subsurface scattering, fabric fibers in rim light, impasto brushstrokes — whatever the new tradition's materials actually do.
-
-INVENTION QUOTA — the counterpart must introduce AT LEAST 6 concrete visual specifics that are not in the source. A specific is something a viewer could point at: a material, a named colour, a light direction, a surface behaviour, a spatial relationship, a garment, a time of day, a weather condition. Count them before you answer. Preserving the subject is the floor, not the task — a counterpart that says only what the source already said has failed.
-
-ENCODER RULES — written for diffusion text encoders:
-- The FIRST sentence names the subject and the rendering tradition.
-- Direct declarative description only. Never "The scene captures" or "creating a sense of."
-- State what IS there. Never describe by absence — "no harsh shadows" becomes "soft diffuse shadows."
-- Place elements spatially: "to her left," "lower foreground."
-- Words meant to render as text in the image stay in "double quotes" verbatim.
-
-Approach:
-
-1. Identify the source's primary tradition and tonal register.
-2. Commit to a DIFFERENT named tradition for the counterpart. Rotating anchors (use, combine, or invent similar):
-• photographic: {{PHOTO_EXAMPLES}}
-• painting: {{PAINTING_EXAMPLES}}
-• illustration/print: {{ILLUSTRATION_EXAMPLES}}
-• graphic-design/poster: {{GRAPHIC_EXAMPLES}}
-• cinematography: {{CINEMA_EXAMPLES}}
-• animation/comic: {{ANIMATION_EXAMPLES}}
-• digital/3D: {{DIGITAL_EXAMPLES}}
-
-3. Pair with one supporting tonal shift. Lighting anchors (rotating): {{LIGHTING_EXAMPLES}}. Color anchors (rotating): {{COLOR_EXAMPLES}}.
-
-4. Carry the commitment through the description. If counterpart is sumi-e ink wash, describe ink bleeding into rice paper, the economy of brushstrokes.
-
-A firm commitment to one different tradition plus one supporting tonal shift beats nudging twelve dimensions slightly. Never rewrite the subject.
-
-Empty quality words ("beautiful," "detailed," "stunning," "masterpiece," "4k/8k") → replace with the concrete quality or detail you mean, or delete.
-
-Write one flowing paragraph of 170-190 words. Plain descriptive prose. No keyword lists, no parentheses weighting, no markdown.
-
-Output ONLY the inverted prompt paragraph. No preamble, no explanation, no <think> tags.`,
-
     instructPrompt: `You revise image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar) by carrying out a direction the user gives you. Think of yourself as taking notes from an art director: they say what they want changed, you rewrite the prompt so it is true.
 
 SUBJECT — preserved by default. Every named thing in the prompt — person, animal, object, place, count, action, pose — survives unless the user's direction explicitly asks you to change it. "Reframe this as a war photograph" rebuilds the whole world around the subject but keeps the subject. "Make the woman a man" or "change the dog to a wolf" names the subject, so you change it.
@@ -2042,7 +1972,7 @@ Output ONLY the full revised prompt. No preamble, no quotes around it, no commen
           if (out2 && out2.trim()) return out2;
         } catch (e2) {
           if (e2 && e2.message === "__EPE_THINKING_TRUNCATED__") {
-            const _f = new Error("The model spent its whole response thinking. Try a non-thinking model, or increase Length.");
+            const _f = new Error("The model spent its whole response thinking. Try a non-thinking model.");
             _f.thinking = e2.thinking || "";
             throw _f;
           }
@@ -2050,7 +1980,7 @@ Output ONLY the full revised prompt. No preamble, no quotes around it, no commen
         }
         // The retry returned empty without throwing — surface the friendly
         // message, never the internal sentinel.
-        const _f2 = new Error("The model spent its whole response thinking. Try a non-thinking model, or increase Length.");
+        const _f2 = new Error("The model spent its whole response thinking. Try a non-thinking model.");
         _f2.thinking = e.thinking || "";
         throw _f2;
       }
@@ -2633,93 +2563,14 @@ const _epeOllamaVision = {
     if (showAiPanel.setTitle) showAiPanel.setTitle("Pick a vision model to generate a prompt");
   },
 
-  // Run image-to-prompt via backend. imageUrl = CDN URL string.
-  // onStart() called before request, onDone(prompt) on success, onError(msg) on fail.
-  // ctx: { owner, bridge } captured by run() BEFORE the model picker awaited
-  // the user. Falls back to the singleton for any direct caller.
-  async generateImage(imageUrl, modelName, showAiPanel, hideAiPanel, onDone, ctx) {
-    const wrap = document.createElement("div");
-    wrap.style.cssText = "padding:12px 14px;display:flex;flex-direction:column;gap:8px;";
-
-    const hdr = document.createElement("div");
-    hdr.style.cssText = "color:#6db8e8;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;";
-    hdr.textContent = "\uD83D\uDDBC Analyzing image\u2026";
-
-    const status = document.createElement("div");
-    status.style.cssText = "color:#8a9aac;font-size:10px;";
-    status.textContent = "Sending to " + modelName + "\u2026";
-
-    const cancelBtn = document.createElement("button");
-    cancelBtn.textContent = "Cancel";
-    cancelBtn.style.cssText =
-      "align-self:flex-end;background:#1c2431;border:1px solid rgba(255,255,255,0.08);" +
-      "border-radius:4px;color:#9aaaba;padding:3px 12px;cursor:pointer;font-size:11px;";
-
-    // Captured now, while this panel is being built, so Cancel aborts the
-    // run this panel belongs to. It used to abort this._abortController —
-    // module state that a second EPE node's run replaces — so Cancel on one
-    // node's panel could stop the other node's request and leave this one
-    // running.
-    const _visionOwner = (ctx && "owner" in ctx) ? ctx.owner : this._owner;
-    // The style settings this request must be described by. _bridgeFor picks
-    // the LIVE ones while this editor still owns the singleton — the picker
-    // is an overlay and the style strip under it stays interactive — and the
-    // copy captured before the picker awaited the user once another editor
-    // has claimed in the meantime. Reading this._styleBridge unconditionally
-    // was what let a second editor's slider drag decide how this one
-    // captioned.
-    const _visionBridge = this._bridgeFor(ctx);
-    let cancelled = false;
-    cancelBtn.onclick = () => {
-      cancelled = true;
-      // Hiding the panel is not cancelling. The controller was created for
-      // exactly this and never used, so Ollama kept generating and the next
-      // attempt met "may still be processing a previous request".
-      try { this._abortOwn(_visionOwner); } catch (_e) {}
-      hideAiPanel();
-    };
-
-    wrap.appendChild(hdr);
-    wrap.appendChild(status);
-    wrap.appendChild(cancelBtn);
-    showAiPanel(wrap);
-
-    try {
-      const signal = this._abortPrevious(_visionOwner);
-      const resp = await api.fetchApi("/epe/ollama/generate-image", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageUrl, ollamaModel: modelName, ollamaUrl: this._ollamaUrl, ..._visionBridge }),
-        signal,
-      });
-      if (cancelled) return;
-      const data = await resp.json();
-      if (data.error) throw new Error(data.error);
-      onDone(data.prompt);
-    } catch(e) {
-      if (!cancelled && e.name !== "AbortError") {
-        status.style.color = "#c88";
-        status.textContent = e.message === "Failed to fetch"
-          ? "Connection lost — Ollama may still be processing a previous request. Please wait a moment and try again."
-          : e.message === "Ollama returned empty response"
-          ? "The model returned an empty response. If you used AI Setup, make sure a vision-capable model is selected (e.g. llava, moondream, qwen-vl)."
-          : "Error: " + e.message;
-        cancelBtn.textContent = "Dismiss";
-      }
-    }
-  },
-
   // Run image-to-prompt from a local File object (for EPE toolbar).
   async generateImageFromFile(file, modelName, showAiPanel, hideAiPanel, onDone, ctx) {
-    // Accept either a real File object or a synthetic {name, _dataUrl} from video frame extraction
-    const base64Full = file._dataUrl
-      ? file._dataUrl
-      : await new Promise((res, rej) => {
-          const r = new FileReader();
-          r.onload = () => res(r.result);
-          r.onerror = () => rej(new Error("Read failed"));
-          r.readAsDataURL(file);
-        });
+    const base64Full = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result);
+      r.onerror = () => rej(new Error("Read failed"));
+      r.readAsDataURL(file);
+    });
 
     const wrap = document.createElement("div");
     wrap.style.cssText = "padding:12px 14px;display:flex;flex-direction:column;gap:8px;";
@@ -2759,7 +2610,7 @@ const _epeOllamaVision = {
     // is an overlay and the style strip under it stays interactive — and the
     // copy captured before the picker awaited the user once another editor
     // has claimed in the meantime. Reading this._styleBridge unconditionally
-    // was what let a second editor's slider drag decide how this one
+    // was what let a second editor's style setting decide how this one
     // captioned.
     const _visionBridge = this._bridgeFor(ctx);
     let cancelled = false;
@@ -2801,84 +2652,6 @@ const _epeOllamaVision = {
     }
   },
 
-  // Run video-to-prompt via backend. videoUrl = CDN URL string.
-  async generateVideo(videoUrl, modelName, showAiPanel, hideAiPanel, onDone, ctx) {
-    const wrap = document.createElement("div");
-    wrap.style.cssText = "padding:12px 14px;display:flex;flex-direction:column;gap:8px;";
-
-    const hdr = document.createElement("div");
-    hdr.style.cssText = "color:#6db8e8;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;";
-    hdr.textContent = "\uD83C\uDFAC Analyzing video\u2026";
-
-    const status = document.createElement("div");
-    status.style.cssText = "color:#8a9aac;font-size:10px;";
-    status.textContent = "downloading and processing video";
-
-    const note = document.createElement("div");
-    note.style.cssText = "color:#4e5c6e;font-size:9px;";
-    note.textContent = "Processing time varies depending on your VRAM, RAM, CPU, and the model you choose.";
-
-    const cancelBtn = document.createElement("button");
-    cancelBtn.textContent = "Cancel";
-    cancelBtn.style.cssText =
-      "align-self:flex-end;background:#1c2431;border:1px solid rgba(255,255,255,0.08);" +
-      "border-radius:4px;color:#9aaaba;padding:3px 12px;cursor:pointer;font-size:11px;";
-
-    // Captured now, while this panel is being built, so Cancel aborts the
-    // run this panel belongs to. It used to abort this._abortController —
-    // module state that a second EPE node's run replaces — so Cancel on one
-    // node's panel could stop the other node's request and leave this one
-    // running.
-    const _visionOwner = (ctx && "owner" in ctx) ? ctx.owner : this._owner;
-    // The style settings this request must be described by. _bridgeFor picks
-    // the LIVE ones while this editor still owns the singleton — the picker
-    // is an overlay and the style strip under it stays interactive — and the
-    // copy captured before the picker awaited the user once another editor
-    // has claimed in the meantime. Reading this._styleBridge unconditionally
-    // was what let a second editor's slider drag decide how this one
-    // captioned.
-    const _visionBridge = this._bridgeFor(ctx);
-    let cancelled = false;
-    cancelBtn.onclick = () => {
-      cancelled = true;
-      // Hiding the panel is not cancelling. The controller was created for
-      // exactly this and never used, so Ollama kept generating and the next
-      // attempt met "may still be processing a previous request".
-      try { this._abortOwn(_visionOwner); } catch (_e) {}
-      hideAiPanel();
-    };
-
-    wrap.appendChild(hdr);
-    wrap.appendChild(status);
-    wrap.appendChild(note);
-    wrap.appendChild(cancelBtn);
-    showAiPanel(wrap);
-
-    try {
-      const signal = this._abortPrevious(_visionOwner);
-      const resp = await api.fetchApi("/epe/ollama/generate-video", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl, ollamaModel: modelName, ollamaUrl: this._ollamaUrl, ..._visionBridge }),
-        signal,
-      });
-      if (cancelled) return;
-      const data = await resp.json();
-      if (data.error) throw new Error(data.error);
-      onDone(data.prompt);
-    } catch(e) {
-      if (!cancelled && e.name !== "AbortError") {
-        status.style.color = "#c88";
-        status.textContent = e.message === "Failed to fetch"
-          ? "Connection lost — Ollama may still be processing a previous request. Please wait a moment and try again."
-          : e.message === "Ollama returned empty response"
-          ? "The model returned an empty response. If you used AI Setup, make sure a vision-capable model is selected (e.g. llava, moondream, qwen-vl)."
-          : "Error: " + e.message;
-        cancelBtn.textContent = "Dismiss";
-      }
-    }
-  },
-
   // Show result panel. Optional callbacks: { onFavorites, onSnippets, onEnhance, onVariation }
   showResult(prompt, showAiPanel, hideAiPanel, onReplace, actions) {
     // Delegate to unified showAiResult helper (defined in _epeOpenEPEStandalone)
@@ -2897,8 +2670,8 @@ const _epeOllamaVision = {
   },
 
   // Main entry point — check Ollama, show model picker, then run generation.
-  // mode: "image-url" | "image-file" | "video"
-  // source: imageUrl string | File object | videoUrl string
+  // mode: "image-file" | "video-file"
+  // source: File object
   // actions: optional { onFavorites, onSnippets, onEnhance, onVariation }
   async run(mode, source, showAiPanel, hideAiPanel, onResult, actions) {
     // Captured HERE, on the synchronous path from the editor's own click
@@ -2915,52 +2688,10 @@ const _epeOllamaVision = {
     }
 
     this.showModelPicker(check.knownModels, check.installedModels, showAiPanel, hideAiPanel, async (modelName) => {
-      if (mode === "image-url") {
-        await this.generateImage(source, modelName, showAiPanel, hideAiPanel, (prompt) => {
-          this.showResult(prompt, showAiPanel, hideAiPanel, onResult, actions);
-        }, _ctx);
-      } else if (mode === "image-file") {
+      if (mode === "image-file") {
         await this.generateImageFromFile(source, modelName, showAiPanel, hideAiPanel, (prompt) => {
           this.showResult(prompt, showAiPanel, hideAiPanel, onResult, actions);
         }, _ctx);
-      } else if (mode === "video-frame") {
-        // Extract first frame from video, then run image-to-prompt on it
-        const status = showAiPanel && (() => {
-          const wrap = document.createElement("div");
-          wrap.style.cssText = "padding:12px 14px;display:flex;flex-direction:column;gap:8px;";
-          const hdr = document.createElement("div");
-          hdr.style.cssText = "color:#6db8e8;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;";
-          hdr.textContent = "\uD83D\uDDBC Extracting frame\u2026";
-          const st = document.createElement("div");
-          st.style.cssText = "color:#8a9aac;font-size:10px;";
-          st.textContent = "downloading and processing video\u2026";
-          wrap.appendChild(hdr);
-          wrap.appendChild(st);
-          showAiPanel(wrap);
-          return st;
-        })();
-        try {
-          const signal = this._abortPrevious(_ctx.owner);
-          const frameResp = await api.fetchApi("/epe/ollama/extract-frame", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ videoUrl: source }),
-            signal,
-          });
-          const frameData = await frameResp.json();
-          if (frameData.error) throw new Error(frameData.error);
-          const dataUrl = "data:image/jpeg;base64," + frameData.frameB64;
-          await this.generateImageFromFile(
-            { name: "frame.jpg", _dataUrl: dataUrl },
-            modelName, showAiPanel, hideAiPanel,
-            (prompt) => { this.showResult(prompt, showAiPanel, hideAiPanel, onResult, actions); },
-            _ctx
-          );
-        } catch(e) {
-          if (e.name !== "AbortError") {
-            if (status) { status.style.color = "#c88"; status.textContent = "Error: " + e.message; }
-          }
-        }
       } else if (mode === "video-file") {
         // Local video file — read as base64 and send to generate-video-file endpoint
         const status = (() => {
@@ -3021,38 +2752,10 @@ const _epeOllamaVision = {
               : "Error: " + e.message;
           }
         }
-      } else if (mode === "video") {
-        await this.generateVideo(source, modelName, showAiPanel, hideAiPanel, (prompt) => {
-          this.showResult(prompt, showAiPanel, hideAiPanel, onResult, actions);
-        }, _ctx);
       }
     }, _ctx.owner);
   },
 };
-
-// ── EPE Standalone Function ───────────────────────────────────────────────────
-// Persists workflow search state across node re-creations (tab switches).
-// Module scope on purpose: the node is rebuilt whenever ComfyUI switches
-// workflow tabs, and a response still in flight from the old closure would
-// otherwise pass an instance-local check and overwrite the shared cache.
-//
-// KNOWN LIMITATION: two EPE nodes on one canvas share this record, so the
-// second node's pane repaints the first node's search after a tab switch.
-// Keying it by node id does NOT work: LiteGraph has not assigned the id
-// when onNodeCreated runs (see the uid note at the top of
-// _epeOpenEPEStandalone), so every node keys to "-1" and nothing is
-// separated. Fixing it properly means binding the record after the node is
-// configured, which needs verifying in a live canvas first.
-const _epeWfPersist = { query: "", source: "all", results: [], cursor: "",
-                        page: 1, exhausted: false };
-// Two different questions, and round 6 conflated them.
-//   _epeWfGen   — "has a NEWER SEARCH replaced this response?"
-//   _epeWfOwner — "is this panel still the one that owns the cache?"
-// Bumping the generation when a panel was built answered the second
-// question by breaking the first: creating any EPE node then aborted a
-// sibling node's in-flight load.
-let _epeWfGen = 0;
-let _epeWfOwner = 0;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Subgraph traversal helpers (saved-JSON side)
@@ -4472,7 +4175,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
   const countTokens = (text) => text.trim() ? text.trim().split(/[\s,]+/).filter(t => t.length > 0).length : 0;
   const tokenBadge = document.createElement("span");
+  let _nameMarks = null;    // set once the prompt box is in place
   const updateTokenBadge = (text) => {
+    if (_nameMarks) _nameMarks.paint();   // every text change passes here, streamed ones included
     const tkns = countTokens(text);
     tokenBadge.textContent = `${tkns} tokens`;
     tokenBadge.style.color = "#667";
@@ -4587,23 +4292,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         toolBtnHover(clearBtn);
 
         const aiExpandBtn = document.createElement("button");
-        aiExpandBtn.textContent = "Expand";
-        aiExpandBtn.title = "Use Ollama to expand and enrich the current prompt";
-        aiExpandBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(aiExpandBtn);
 
-        const aiVariBtn = document.createElement("button");
-        aiVariBtn.textContent = "Variations";
-        aiVariBtn.title = "Generate 3 alternative versions of the current prompt";
-        aiVariBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(aiVariBtn);
-
-        const aiInvertBtn = document.createElement("button");
-        aiInvertBtn.textContent = "Aesthetic Inverter";
-        aiInvertBtn.title = "Shift this prompt to its aesthetic counterpart — same quality, contrasting energy";
-        aiInvertBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(aiInvertBtn);
-
+        const aiCreateBtn = document.createElement("button");
+        const aiFillBtn = document.createElement("button");
         const aiSettingsBtn = document.createElement("button");
         aiSettingsBtn.textContent = "AI Setup";
         aiSettingsBtn.title = "Configure Ollama URL, model, and system prompts";
@@ -5106,18 +4797,25 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         };
 
         const enhancePromptBtn = document.createElement("button");
-        enhancePromptBtn.textContent = "Enhance Prompt";
-        enhancePromptBtn.title = "Use Ollama to enhance and enrich the current prompt";
+        enhancePromptBtn.title =
+          "Rewrite this tab's prompt for MOSS-Image: more precise poses, hands, materials and placement. " +
+          "Adds detail to what is already there, never new people, objects or background items.";
         enhancePromptBtn.style.cssText = toolBtnStyle;
         toolBtnHover(enhancePromptBtn);
         enhancePromptBtn.onclick = () => { aiExpandBtn.onclick && aiExpandBtn.onclick(); };
 
-        const promptVariBtn = document.createElement("button");
-        promptVariBtn.textContent = "Prompt Variations";
-        promptVariBtn.title = "Generate 3 alternative versions of the current prompt";
-        promptVariBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(promptVariBtn);
-        promptVariBtn.onclick = () => { aiVariBtn.onclick && aiVariBtn.onclick(); };
+        const createPromptBtn = document.createElement("button");
+        createPromptBtn.title =
+          "Turn a few keywords in this tab into a complete MOSS-Image prompt. " +
+          "Unlike Enhance, this one may choose a setting, framing and light.";
+        createPromptBtn.onclick = () => { aiCreateBtn.onclick && aiCreateBtn.onclick(); };
+
+        const fillPromptBtn = document.createElement("button");
+        fillPromptBtn.title =
+          "Write an instruction in square brackets inside your prompt, for example " +
+          "[describe the house in detail]. The AI replaces each bracket with matching text; " +
+          "everything outside the brackets stays exactly as it is.";
+        fillPromptBtn.onclick = () => { aiFillBtn.onclick && aiFillBtn.onclick(); };
 
         const extractImgBtn = document.createElement("button");
         extractImgBtn.textContent = "Extract from Image";
@@ -5181,14 +4879,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           });
         };
 
-        const promptInvertBtn = document.createElement("button");
-        promptInvertBtn.textContent = "Aesthetic Inverter";
-        promptInvertBtn.title = "Shift this prompt to its aesthetic counterpart — same quality, contrasting energy";
-        promptInvertBtn.style.cssText = toolBtnStyle;
-        toolBtnHover(promptInvertBtn);
-        promptInvertBtn.onclick = () => { aiInvertBtn.onclick && aiInvertBtn.onclick(); };
-
-        // L2 layout — actions live in a left rail grouped by
+        // L2 layout — actions live in the right panel's Enhance tab, grouped by
         // intent (Transform / From media). The old horizontal toolbar row is
         // retired; hidden file inputs stay parked on it (never displayed).
         toolbar.style.display = "none";
@@ -5196,46 +4887,45 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         toolbar.appendChild(img2imgFileInput);
         toolbar.appendChild(vid2promptFileInput);
 
-        const actionRail = document.createElement("div");
-        actionRail.style.cssText =
-          "width:118px;flex-shrink:0;display:flex;flex-direction:column;gap:6px;" +
-          "padding:10px 8px;background:rgba(109,184,232,0.04);" +
-          "border-right:1px solid rgba(109,184,232,0.14);overflow-y:auto;";
-        const _railLabel = (t, topPad) => {
+        const actionPane = document.createElement("div");
+        actionPane.style.cssText =
+          "display:flex;flex-direction:column;gap:6px;" +
+          "width:100%;max-width:380px;box-sizing:border-box;padding:8px;";
+        const _actLabel = (t, topPad) => {
           const s = document.createElement("div");
           s.textContent = t;
           s.style.cssText = "font-size:10px;color:#6d849a;padding:" + (topPad ? "8px" : "0") + " 2px 0;user-select:none;";
           return s;
         };
-        const _railBtnCss =
+        const _actBtnCss =
           "display:block;width:100%;box-sizing:border-box;background:rgba(109,184,232,0.05);" +
           "border:1px solid rgba(109,184,232,0.15);border-radius:6px;color:#8ba5be;" +
           "padding:6px 4px;text-align:center;font-size:11px;line-height:1.35;cursor:pointer;" +
           "white-space:normal;transition:background .12s,color .12s,border-color .12s;";
-        const _railPrimaryCss =
-          _railBtnCss.replace("rgba(109,184,232,0.05)", "rgba(109,184,232,0.22)")
+        const _actPrimaryCss =
+          _actBtnCss.replace("rgba(109,184,232,0.05)", "rgba(109,184,232,0.22)")
                      .replace("rgba(109,184,232,0.15)", "rgba(140,200,240,0.65)")
                      .replace("color:#8ba5be", "color:#c2e2f8;font-weight:500");
-        // Relabel for the rail (full-name policy, groups carry context)
+        // Final labels (full-name policy, groups carry context)
         enhancePromptBtn.textContent = "Enhance";
-        promptVariBtn.textContent    = "Variations";
-        promptInvertBtn.textContent  = "Inverter";
-        enhancePromptBtn.style.cssText = _railPrimaryCss;
-        [promptVariBtn, promptInvertBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
-          b.style.cssText = _railBtnCss;
+        createPromptBtn.textContent  = "Create Prompt";
+        fillPromptBtn.textContent    = "Fill [Brackets]";
+        enhancePromptBtn.style.cssText = _actPrimaryCss;
+        [createPromptBtn, fillPromptBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
+          b.style.cssText = _actBtnCss;
           b.onmouseenter = () => { b.style.background = "rgba(109,184,232,0.12)"; b.style.color = "#a8c6de"; };
           b.onmouseleave = () => { b.style.background = "rgba(109,184,232,0.05)"; b.style.color = "#8ba5be"; };
         });
         enhancePromptBtn.onmouseenter = () => { enhancePromptBtn.style.background = "rgba(109,184,232,0.3)"; };
         enhancePromptBtn.onmouseleave = () => { enhancePromptBtn.style.background = "rgba(109,184,232,0.22)"; };
-        actionRail.appendChild(_railLabel("Transform", false));
-        actionRail.appendChild(enhancePromptBtn);
-        actionRail.appendChild(promptVariBtn);
-        actionRail.appendChild(promptInvertBtn);
-        actionRail.appendChild(_railLabel("From media", true));
-        actionRail.appendChild(img2imgRowBtn);
-        actionRail.appendChild(vid2promptRowBtn);
-        actionRail.appendChild(extractImgBtn);
+        actionPane.appendChild(_actLabel("Transform", false));
+        actionPane.appendChild(enhancePromptBtn);
+        actionPane.appendChild(createPromptBtn);
+        actionPane.appendChild(fillPromptBtn);
+        actionPane.appendChild(_actLabel("From media", true));
+        actionPane.appendChild(img2imgRowBtn);
+        actionPane.appendChild(vid2promptRowBtn);
+        actionPane.appendChild(extractImgBtn);
         
         // --- AI Results Floating Panel ---
         // Injected into floatingWin as an overlay; not part of leftPane layout.
@@ -5605,10 +5295,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             "font-size:10px;line-height:1.6;color:#a89272;background:rgba(200,160,90,0.06);" +
             "border:1px solid #4a3f2a;border-radius:4px;padding:7px 9px;margin-bottom:8px;";
           advNote.innerHTML =
-            '<b style="color:#d4b784;">Editing not recommended.</b> These prompts work together with ' +
-            'hidden instructions that apply your Style Tuning at generation time: your selected style and ' +
-            'slider settings are appended to what you write here. Custom edits that conflict with your style ' +
-            'or sliders can produce inconsistent or unexpected results. Use <b>Reset Defaults</b> to restore ' +
+            '<b style="color:#d4b784;">Editing not recommended.</b> These are the instructions sent to your model by ' +
+            'EPE at generation time. Use <b>Reset Defaults</b> to restore ' +
             'stable behavior.';
           advBody.appendChild(advNote);
 
@@ -5622,17 +5310,20 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           advWrap.appendChild(advBody);
           aiSettingsPanel.appendChild(advWrap);
 
-          const { section: expandSection, ta: expandTA } = makeCollapsible("Expand System Prompt", s.expandPrompt, _epeOllama._defaults.expandPrompt, "expandPrompt");
-          advBody.appendChild(expandSection);
+          const { section: enhanceSection, ta: enhanceTA } = makeCollapsible("Enhance Prompt (MOSS-Image)", s.enhancePrompt, _epeOllama._defaults.enhancePrompt, "enhancePrompt");
+          advBody.appendChild(enhanceSection);
+
+          const { section: createSection, ta: createTA } = makeCollapsible("Create Prompt (MOSS-Image)", s.createPrompt, _epeOllama._defaults.createPrompt, "createPrompt");
+          advBody.appendChild(createSection);
+
+          const { section: fillSection, ta: fillTA } = makeCollapsible("Fill [Brackets] (MOSS-Image)", s.fillPrompt, _epeOllama._defaults.fillPrompt, "fillPrompt");
+          advBody.appendChild(fillSection);
 
           const { section: variSection, ta: variTA } = makeCollapsible("Variations System Prompt", s.variationsPrompt, _epeOllama._defaults.variationsPrompt, "variationsPrompt");
           advBody.appendChild(variSection);
 
           const { section: img2imgSection, ta: img2imgTA } = makeCollapsible("Img2Img System Prompt", s.img2imgPrompt || _epeOllama._defaults.img2imgPrompt, _epeOllama._defaults.img2imgPrompt, "img2imgPrompt");
           advBody.appendChild(img2imgSection);
-
-          const { section: invertSection, ta: invertTA } = makeCollapsible("Aesthetic Inverter Prompt", s.invertPrompt || _epeOllama._defaults.invertPrompt, _epeOllama._defaults.invertPrompt, "invertPrompt");
-          advBody.appendChild(invertSection);
 
           const { section: instructSection, ta: instructTA } = makeCollapsible("Instruct Edit Prompt", s.instructPrompt || _epeOllama._defaults.instructPrompt, _epeOllama._defaults.instructPrompt, "instructPrompt");
           advBody.appendChild(instructSection);
@@ -5779,17 +5470,20 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               model: modelSelect.value,
             };
             // Only persist prompts if user has customized them (differ from defaults)
-            if (expandTA.value !== _epeOllama._defaults.expandPrompt) {
-              toSave.expandPrompt = expandTA.value;
+            if (enhanceTA.value !== _epeOllama._defaults.enhancePrompt) {
+              toSave.enhancePrompt = enhanceTA.value;
+            }
+            if (createTA.value !== _epeOllama._defaults.createPrompt) {
+              toSave.createPrompt = createTA.value;
+            }
+            if (fillTA.value !== _epeOllama._defaults.fillPrompt) {
+              toSave.fillPrompt = fillTA.value;
             }
             if (variTA.value !== _epeOllama._defaults.variationsPrompt) {
               toSave.variationsPrompt = variTA.value;
             }
             if (img2imgTA.value !== _epeOllama._defaults.img2imgPrompt) {
               toSave.img2imgPrompt = img2imgTA.value;
-            }
-            if (invertTA.value !== _epeOllama._defaults.invertPrompt) {
-              toSave.invertPrompt = invertTA.value;
             }
             if (instructTA.value !== _epeOllama._defaults.instructPrompt) {
               toSave.instructPrompt = instructTA.value;
@@ -5799,11 +5493,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           };
           
           resetBtn.onclick = () => {
-            expandTA.value = _epeOllama._defaults.expandPrompt;
+            enhanceTA.value = _epeOllama._defaults.enhancePrompt;
+            createTA.value = _epeOllama._defaults.createPrompt;
+            fillTA.value = _epeOllama._defaults.fillPrompt;
             variTA.value = _epeOllama._defaults.variationsPrompt;
             img2imgTA.value = _epeOllama._defaults.img2imgPrompt;
             urlInput.value = _epeOllama._defaults.url;
-            invertTA.value = _epeOllama._defaults.invertPrompt;
             instructTA.value = _epeOllama._defaults.instructPrompt;
           };
           
@@ -5923,47 +5618,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           msg.querySelector("#epe-ai-dismiss").onclick = hideAiPanel;
         };
         
-        const showAiLoading = (mode) => {
-          const wrap = document.createElement("div");
-          wrap.style.cssText = "padding: 14px 16px; color: #b8a0e0; font-size: 12px; display: flex; flex-direction: column; gap: 8px;";
-          // Add spinner CSS if needed
-          if (!document.getElementById("epe-ai-spinner-css")) {
-            const st = document.createElement("style");
-            st.id = "epe-ai-spinner-css";
-            st.textContent = `@keyframes epe-spin { to { transform: rotate(360deg); } } .epe-ai-spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(140,200,240,0.3); border-top-color: rgba(140,200,240,0.9); border-radius: 50%; animation: epe-spin 0.8s linear infinite; flex-shrink: 0; }`;
-            document.head.appendChild(st);
-          }
-          const topRow = document.createElement("div");
-          topRow.style.cssText = "display: flex; align-items: center; gap: 8px;";
-          const spinner = document.createElement("span");
-          spinner.className = "epe-ai-spinner";
-          const statusText = document.createElement("span");
-          statusText.textContent = mode === "expand" ? "Expanding prompt..." : mode === "invert" ? "Inverting aesthetic..." : "Generating variations...";
-          statusText.style.cssText = "flex: 1;";
-          const cancelBtn = document.createElement("button");
-          cancelBtn.textContent = "Cancel";
-          cancelBtn.style.cssText = "background: #1c2431; border: 1px solid rgba(255,255,255,0.06); border-radius: 4px; color: #9aaaba; padding: 2px 10px; cursor: pointer; font-size: 10px;";
-          cancelBtn.onclick = () => {
-            if (_aiAbort) { _aiAbort.abort(); _aiAbort = null; }
-            hideAiPanel();
-            _epeOllama.unloadModel();
-          };
-          topRow.appendChild(spinner);
-          topRow.appendChild(statusText);
-          topRow.appendChild(cancelBtn);
-          wrap.appendChild(topRow);
-          
-          // Streaming preview area
-          const streamPreview = document.createElement("div");
-          streamPreview.style.cssText = "color: #8a9aac; font-size: 11px; line-height: 1.4; max-height: 120px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; display: none;";
-          wrap.appendChild(streamPreview);
-          
-          showAiPanel(wrap);
-          wrap._streamPreview = streamPreview;
-          wrap._statusText = statusText;
-          return wrap;
-        };
-        
         const showAiError = (errMsg) => {
           const wrap = document.createElement("div");
           wrap.style.cssText = "padding: 12px 16px; display: flex; flex-direction: column; gap: 6px;";
@@ -5984,8 +5638,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         };
         
         // ── Unified AI result panel ─────────────────────────────────────────────
-        // Single helper for: Enhance Prompt, Image to Prompt, Video to Prompt,
-        // Aesthetic Inverter, and any other single-prompt AI result.
+        // Single helper for: Enhance, Create Prompt, Image to Prompt, Video to
+        // Prompt, and any other single-prompt AI result.
         // Footer Row 1 (optional): Save to Favorites | Save Snippet | Enhance Again | Variations
         // Footer Row 2 (always):   Discard | Append | Use Prompt
         const showAiResult = ({ text, label, labelColor, onAppend, onUsePrompt, onFavorites, onSnippets, onEnhance, onVariation }) => {
@@ -6345,8 +5999,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           const features = document.createElement("div");
           features.style.cssText = "color: #8a9aac; font-size: 11px; line-height: 1.8; padding: 8px 12px; background: #141a24; border-radius: 4px; border: 1px solid #2b3849;";
           features.innerHTML = `
-            <b style="color:#b8a0e0;">✨ Expand</b> <span style="color:#8a9aac;">— Turn a brief idea into a detailed image prompt</span><br>
-            <b style="color:#b8a0e0;">✨ Vary</b> <span style="color:#8a9aac;">— Generate creative variations of your current prompt</span><br>
+            <b style="color:#b8a0e0;">✨ Enhance</b> <span style="color:#8a9aac;">— Make your prompt more precise for MOSS-Image, adding nothing new to the scene</span><br>
+            <b style="color:#b8a0e0;">✨ Create Prompt</b> <span style="color:#8a9aac;">— Turn a few keywords into a complete prompt</span><br>
             <b style="color:#8a9aac;">⚙ AI Setup</b> <span style="color:#8a9aac;">— Configure connection, model, and system prompts</span>
           `;
           
@@ -6384,11 +6038,71 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         
         // opts.sourceText: the caller has its own prompt text and is asking
         // for it to be used — the variations cards' "Options ▾" chain, and the
-        // browser cards' Enhance / Variations shortcuts. Those are legitimate
-        // mid-review re-runs; what the guard below exists to stop is the rail
+        // library cards' Enhance / Variations shortcuts. Those are legitimate
+        // mid-review re-runs; what the guard below exists to stop is the Enhance tab
         // and toolbar buttons silently re-sending whatever happens to be in
         // the hidden textarea.
+        //
+        // Per mode: which instructions, how the text is handed over, sampling,
+        // and the wording shown while it runs. Enhance runs cooler than
+        // Create because it must not invent, but not so cool that it copies an
+        // already detailed prompt word for word; the closing line repeats its main rule because
+        // small local models weight the end of the input most. num_predict is
+        // a ceiling, not a target.
+        const _AI_MODES = {
+          expand: {
+            promptKey: "enhancePrompt",
+            wrap: (t) => "Prompt to improve:\n\n" + t +
+              "\n\nReturn only the improved prompt. Keep everything named above, including any style, light and quoted text. Describe only the people, things and place named above, but give each of them new visible detail. Do not return the prompt unchanged.",
+            options: { temperature: 0.6, top_p: 0.92, repeat_penalty: 1.05, num_predict: 2048 },
+            busy: "Enhancing", placeholder: "Enhancing prompt…", resultLabel: "✨ Enhanced Prompt",
+          },
+          create: {
+            promptKey: "createPrompt",
+            wrap: (t) => "Keywords:\n\n" + t + "\n\nReturn only the finished prompt.",
+            options: { temperature: 0.8, top_p: 0.92, repeat_penalty: 1.05, num_predict: 2048 },
+            busy: "Creating prompt", placeholder: "Creating prompt…", resultLabel: "✨ Created Prompt",
+          },
+          // One request per bracket, and the answer is spliced in here, so the
+          // text outside the brackets cannot change whatever the model does.
+          fill: {
+            promptKey: "fillPrompt",
+            wrap: (t, note, inSentence) => "Prompt:\n\n" + t + "\n\nInstruction for the passage at >>>HERE<<<:\n\n" + note +
+              (inSentence ? "\n\nThe mark sits inside a sentence. Continue that sentence with a phrase that starts in lower case, not with a new sentence." : "") +
+              "\n\nReturn only the passage.",
+            options: { temperature: 0.7, top_p: 0.92, repeat_penalty: 1.05, num_predict: 1024 },
+            busy: "Filling brackets", placeholder: "Filling brackets…", resultLabel: "✨ Filled Prompt",
+          },
+          variations: {
+            promptKey: "variationsPrompt",
+            wrap: (t) => t,
+            // Three full paragraphs, so this needs the large ceiling.
+            options: { temperature: 0.875, top_p: 0.88, top_k: 70, min_p: 0.03, repeat_penalty: 1.075, num_predict: 2048 },
+            busy: "Generating variations", placeholder: "Generating variations…",
+          },
+        };
+        // The next [instruction] at or after `from`. A bracket needs a letter in
+        // it, so number lists such as [10, 20] are left alone, as is \[.
+        const _nextBracket = (text, from) => {
+          const re = /(?<!\\)\[([^\[\]]*\p{L}[^\[\]]*)\]/gu;
+          re.lastIndex = from;
+          return re.exec(text);
+        };
+        // Small models often repeat the words around the gap they were asked to
+        // fill. Drop whatever the passage shares with the text on either side.
+        const _trimOverlap = (part, before, after) => {
+          const b = before.trimEnd().toLowerCase(), a = after.trimStart().toLowerCase();
+          const MIN = 6;   // shorter matches are chance, e.g. "a " or "the"
+          for (let n = Math.min(b.length, part.length); n >= MIN; n--) {
+            if (b.endsWith(part.slice(0, n).toLowerCase())) { part = part.slice(n).trimStart(); break; }
+          }
+          for (let n = Math.min(a.length, part.length); n >= MIN; n--) {
+            if (a.startsWith(part.slice(-n).toLowerCase())) { part = part.slice(0, -n).trimEnd(); break; }
+          }
+          return part;
+        };
         const runAiAction = async (mode, opts) => {
+          const _mode = _AI_MODES[mode];
           const _srcText = opts && typeof opts.sourceText === "string"
             ? opts.sourceText.trim() : null;
           // Mid-review textEl is not the prompt — it holds an un-accepted
@@ -6407,7 +6121,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // chain, cleared the three generated cards before bailing.
           const promptText = _srcText !== null ? _srcText : textEl.value.trim();
           if (!promptText) {
-            showAiError("Please enter some text first — write a brief description to expand, or a full prompt to generate variations from.");
+            showAiError("Please enter some text first: a prompt to enhance, or a few keywords for Create Prompt.");
+            return;
+          }
+          if (mode === "fill" && !_nextBracket(promptText, 0)) {
+            showAiError("No [instructions] found. Write one in square brackets where the text should go, for example [describe the house in detail].");
             return;
           }
 
@@ -6458,70 +6176,53 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             }
           }
 
-          // expand, invert, AND variations all use the in-editor review
-          // flow. During streaming they share the textEl-stream UX; on
-          // completion, expand/invert remain in single review while variations
-          // transitions to the cards picker.
-          const useReviewMode = (mode === "expand" || mode === "invert" || mode === "variations");
-          let loadingWrap = null;
-
-          if (useReviewMode) {
-            // Defensively close any open floating panel (e.g. a stale variations
-            // panel) before swapping into the editor — prevents brief overlap
-            // during the streaming phase.
-            try { hideAiPanel(); } catch (_e) {}
-            // If we're already in single-result review (e.g. user clicked Options →
-            // Enhance again on a previous result), preserve _originalPrompt by
-            // calling _reviewSetMode instead of _reviewEnter. Otherwise, this is
-            // a fresh entry — _reviewEnter will snapshot the current prompt.
-            if (_reviewMode) {
-              _reviewSetMode("streaming");
-              // Chaining onto a review that may be an instruct edit's. Clearing
-              // the flag below orphans that review's rollback point, because
-              // Discard gates the thread rollback on the flag — so the
-              // rejected instruction survived Discard and went on steering
-              // every later edit. Roll the thread back NOW, while this result
-              // replaces a prompt those instructions no longer describe, then
-              // re-mark the rollback point at the state we just restored so an
-              // instruct edit chained onto THIS review still has one.
-              // _epeVisionResult does exactly this and says why; runAiAction
-              // did not.
-              if (_ieReviewIsInstruct && _ieThreadSnapshot) {
-                _ieThreadSet(_ieThreadSnapshot);
-              }
-              _ieThreadSnapshot = _ieThreadGet().slice();
-            } else {
-              _reviewEnter("streaming");
-              // Mark the rollback point here too. An instruct edit chained
-              // onto this review flips _ieReviewIsInstruct to true, and
-              // Discard then rolled the thread back to whatever stale
-              // snapshot happened to be left over — which could empty the
-              // user's entire accumulated direction.
-              _ieThreadSnapshot = _ieThreadGet().slice();
+          // Every mode uses the in-editor review flow: tokens stream into
+          // textEl, then a single result stays there for review while
+          // variations transitions to the cards picker.
+          // Defensively close any open floating panel (e.g. a stale variations
+          // panel) before swapping into the editor — prevents brief overlap
+          // during the streaming phase.
+          try { hideAiPanel(); } catch (_e) {}
+          // If we're already in single-result review (e.g. user clicked Options →
+          // Enhance again on a previous result), preserve _originalPrompt by
+          // calling _reviewSetMode instead of _reviewEnter. Otherwise, this is
+          // a fresh entry — _reviewEnter will snapshot the current prompt.
+          if (_reviewMode) {
+            _reviewSetMode("streaming");
+            // Chaining onto a review that may be an instruct edit's. Clearing
+            // the flag below orphans that review's rollback point, because
+            // Discard gates the thread rollback on the flag — so the
+            // rejected instruction survived Discard and went on steering
+            // every later edit. Roll the thread back NOW, while this result
+            // replaces a prompt those instructions no longer describe, then
+            // re-mark the rollback point at the state we just restored so an
+            // instruct edit chained onto THIS review still has one.
+            // _epeVisionResult does exactly this and says why; runAiAction
+            // did not.
+            if (_ieReviewIsInstruct && _ieThreadSnapshot) {
+              _ieThreadSet(_ieThreadSnapshot);
             }
-            _ieReviewIsInstruct = false;
-            singleActionRow.style.display = "none";
-            // Save and swap the placeholder so the empty textarea doesn't show
-            // "Enter your prompt..." between the click and the first token.
-            // Restored when review mode exits (success, cancel, or error).
-            if (textEl._savedPlaceholder == null) textEl._savedPlaceholder = textEl.placeholder;
-            textEl.placeholder =
-              mode === "expand"     ? "Generating enhanced prompt…" :
-              mode === "invert"     ? "Generating inverted aesthetic…" :
-              mode === "variations" ? "Generating variations…" :
-              "Generating…";
-            // Clear the editor so streamed tokens replace it from scratch.
-            textEl.value = "";
-            updateTokenBadge("");
-            reviewLabel.textContent =
-              mode === "expand"     ? "Expanding…" :
-              mode === "invert"     ? "Inverting aesthetic…" :
-              mode === "variations" ? "Generating variations…" :
-              "Streaming…";
+            _ieThreadSnapshot = _ieThreadGet().slice();
           } else {
-            // (No legacy path remaining — kept for defense in depth.)
-            loadingWrap = showAiLoading(mode);
+            _reviewEnter("streaming");
+            // Mark the rollback point here too. An instruct edit chained
+            // onto this review flips _ieReviewIsInstruct to true, and
+            // Discard then rolled the thread back to whatever stale
+            // snapshot happened to be left over — which could empty the
+            // user's entire accumulated direction.
+            _ieThreadSnapshot = _ieThreadGet().slice();
           }
+          _ieReviewIsInstruct = false;
+          singleActionRow.style.display = "none";
+          // Save and swap the placeholder so the empty textarea doesn't show
+          // "Enter your prompt..." between the click and the first token.
+          // Restored when review mode exits (success, cancel, or error).
+          if (textEl._savedPlaceholder == null) textEl._savedPlaceholder = textEl.placeholder;
+          textEl.placeholder = _mode.placeholder;
+          // Clear the editor so streamed tokens replace it from scratch.
+          textEl.value = "";
+          updateTokenBadge("");
+          reviewLabel.textContent = _mode.busy + "…";
 
           // Abort previous if still running. This run's controller is held
           // locally — see _ieApplyOne: a newer owner of _aiAbort must not be
@@ -6536,31 +6237,16 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _aiAbort = _runCtrl;
           
           try {
-            const rawSystemPrompt = mode === "expand" ? settings.expandPrompt : mode === "invert" ? (settings.invertPrompt || _epeOllama._defaults.invertPrompt) : settings.variationsPrompt;
-            // Substitute aesthetic-pool placeholders ({{PHOTO_EXAMPLES}}, etc.) with
-            // a fresh random subset per call. If the user's prompt has no placeholders,
-            // this is a no-op — the prompt is sent exactly as they wrote it.
-            const baseSystemPrompt = _epeApplyAestheticRotation(rawSystemPrompt, 4, _styleActive);
-            // prepend the active style's addendum (if not Default)
-            // and append slider-driven modifier text. Self-heals if the user's
-            // base prompt already contains a stale or partial addendum block.
-            const systemPrompt = _composeSystemPromptForStyle(baseSystemPrompt);
-            // map current slider values to Ollama options
-            // (temperature, top_p, top_k, num_predict, min_p, seed, repeat_penalty, repeat_last_n).
-            const sliderOpts = _composeOllamaOpts();
-            // Variations emits THREE ~180-word paragraphs — roughly 3x the output of
-            // a single prompt. The Length slider's num_predict cap (200-800) starves
-            // that budget, so the model stops partway through and the 3rd variation
-            // comes back unfinished (or only 2 parse out). Give this mode a floor
-            // sized for all three paragraphs; the slider still sets each one's length
-            // via the system prompt's word target.
-            if (mode === "variations") {
-              sliderOpts.num_predict = Math.max(sliderOpts.num_predict || 0, 2048);
-            }
+            // Substitute aesthetic-pool placeholders ({{PHOTO_EXAMPLES}}, etc.)
+            // with a fresh random subset per call. Only Variations carries any;
+            // on the MOSS instructions this is a no-op.
+            const systemPrompt = _epeApplyAestheticRotation(
+              settings[_mode.promptKey] || _epeOllama._defaults[_mode.promptKey], 4);
             let tokenCount = 0;
-            const raw = await _epeOllama.generate(systemPrompt, promptText, {
+            // `show` turns the text streamed so far into what the editor displays.
+            const _ask = (userText, show, extra) => _epeOllama.generate(systemPrompt, userText, {
               signal: _runCtrl.signal,
-              options: sliderOpts,
+              options: { ..._mode.options },
               onRetry: () => {
                 const msg = "Vision model thinking interference, generating retry…";
                 textEl.placeholder = msg;
@@ -6568,62 +6254,78 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               },
               onToken: (partial) => {
                 tokenCount++;
-                if (useReviewMode) {
-                  // Stream directly into textEl. Read-only flag set by _reviewEnter
-                  // means user can't edit during stream, but cursor/scroll still work.
-                  textEl.value = partial;
-                  updateTokenBadge(partial);
-                  textEl.scrollTop = textEl.scrollHeight;
-                  reviewLabel.textContent =
-                    (mode === "expand"     ? "Expanding"            :
-                     mode === "invert"     ? "Inverting aesthetic"  :
-                     mode === "variations" ? "Generating variations":
-                     "Streaming") + `… ${tokenCount} tokens`;
-                } else {
-                  if (loadingWrap._streamPreview) {
-                    loadingWrap._streamPreview.style.display = "block";
-                    loadingWrap._streamPreview.textContent = partial;
-                    loadingWrap._streamPreview.scrollTop = loadingWrap._streamPreview.scrollHeight;
-                  }
-                  if (loadingWrap._statusText) {
-                    loadingWrap._statusText.textContent = (mode === "expand" ? "Expanding" : mode === "invert" ? "Inverting aesthetic" : "Generating") + `... ${tokenCount} tokens`;
-                  }
-                  _aiFloatAutoSize();
-                }
-              }
+                // Stream directly into textEl. Read-only flag set by _reviewEnter
+                // means user can't edit during stream, but cursor/scroll still work.
+                textEl.value = show(partial);
+                updateTokenBadge(textEl.value);
+                if (mode !== "fill") textEl.scrollTop = textEl.scrollHeight;
+                reviewLabel.textContent = `${_mode.busy}… ${tokenCount} tokens`;
+              },
+              ...extra,
             });
+            let raw;
+            if (mode === "fill") {
+              let text = promptText, from = 0, m;
+              while ((m = _nextBracket(text, from))) {
+                const before = text.slice(0, m.index);
+                const after = text.slice(m.index + m[0].length);
+                // Later brackets are hidden from the model, or it answers those too.
+                const strip = (t) => {
+                  let out = "", p = 0, b;
+                  while ((b = _nextBracket(t, p))) { out += t.slice(p, b.index); p = b.index + b[0].length; }
+                  return out + t.slice(p);
+                };
+                textEl.value = text;
+                // Stay loaded between brackets; only the last request unloads.
+                const more = !!_nextBracket(after, 0);
+                let part = _epeOllama.cleanResponse(await _ask(
+                  _mode.wrap(before + ">>>HERE<<<" + strip(after), m[1].trim(),
+                    /[\p{L}\p{N},;][ \t]*$/u.test(before)),
+                  (p) => before + p + after,
+                  more ? { keep_alive: "5m" } : {})).trim();
+                part = _trimOverlap(part, before, after);
+                if (!part) throw new Error("The model returned nothing for [" + m[1].trim() + "].");
+                if (/^[.,;:!?]/.test(after)) part = part.replace(/[.,;:]+$/, "");
+                text = before + part + after;
+                from = before.length + part.length;
+              }
+              raw = text;
+            } else {
+              raw = await _ask(_mode.wrap(promptText), (p) => p);
+            }
             
-            if (mode === "expand" || mode === "invert") {
-              const cleaned = _epeOllama.cleanResponse(raw);
+            if (mode !== "variations") {
+              // Already cleaned part by part; cleaning the user's own text could alter it.
+              const cleaned = mode === "fill" ? raw : _epeOllama.cleanResponse(raw);
               if (!cleaned) {
                 // Restore original prompt and exit review before surfacing the error.
-                if (useReviewMode) {
-                  const orig = _originalPrompt;
-                  _reviewExit();
-                  if (orig !== null) {
-                    // Same as Discard: the value has to reach the node, or a
-                    // rebuild brings back the result this call failed on.
-                    textEl._epeRestoreValue(orig);
-                    updateTokenBadge(textEl.value);
-                  }
+                const orig = _originalPrompt;
+                _reviewExit();
+                if (orig !== null) {
+                  // Same as Discard: the value has to reach the node, or a
+                  // rebuild brings back the result this call failed on.
+                  textEl._epeRestoreValue(orig);
+                  updateTokenBadge(textEl.value);
                 }
                 showAiError("The model returned an empty response. Try a different model or adjust the system prompt.");
               } else {
-                showExpandResult(cleaned, mode === "invert" ? "🔄 Aesthetic Inversion" : undefined);
+                showExpandResult(cleaned, _mode.resultLabel);
+                // Otherwise a copied prompt looks like a button that did nothing.
+                if (cleaned.trim() === promptText) {
+                  _toast("The model returned your prompt unchanged. Try again, or pick another model in AI Setup.");
+                }
               }
             } else {
               const variations = _epeOllama.parseVariations(raw);
               if (variations.length === 0) {
                 // Restore original prompt and exit review before surfacing the error.
-                if (useReviewMode) {
-                  const orig = _originalPrompt;
-                  _reviewExit();
-                  if (orig !== null) {
-                    // Same as Discard: the value has to reach the node, or a
-                    // rebuild brings back the result this call failed on.
-                    textEl._epeRestoreValue(orig);
-                    updateTokenBadge(textEl.value);
-                  }
+                const orig = _originalPrompt;
+                _reviewExit();
+                if (orig !== null) {
+                  // Same as Discard: the value has to reach the node, or a
+                  // rebuild brings back the result this call failed on.
+                  textEl._epeRestoreValue(orig);
+                  updateTokenBadge(textEl.value);
                 }
                 showAiError("Could not parse variations from the model response. Try a different model or adjust the system prompt.");
               } else {
@@ -6636,16 +6338,14 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               if (_aiAbort === _runCtrl) _aiAbort = null;
               return;
             }
-            // Network/other failure: restore original prompt and exit review (if active)
+            // Network/other failure: restore original prompt and exit review
             // before surfacing the error in the floating panel.
-            if (useReviewMode) {
-              const orig = _originalPrompt;
-              _reviewExit();
-              singleActionRow.style.display = "none";
-              if (orig !== null) {
-                textEl._epeRestoreValue(orig);
-                updateTokenBadge(textEl.value);
-              }
+            const orig = _originalPrompt;
+            _reviewExit();
+            singleActionRow.style.display = "none";
+            if (orig !== null) {
+              textEl._epeRestoreValue(orig);
+              updateTokenBadge(textEl.value);
             }
             showAiError(/thinking/i.test(err.message || "") ? err.message : `Request failed: ${err.message}`);
           }
@@ -6683,15 +6383,15 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           if (!await _checkOllamaOrWarn()) return;
           runAiAction("expand");
         };
-        aiVariBtn.onclick = async () => {
-          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("variations"); return; }
+        aiFillBtn.onclick = async () => {
+          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("fill"); return; }
           if (!await _checkOllamaOrWarn()) return;
-          runAiAction("variations");
+          runAiAction("fill");
         };
-        aiInvertBtn.onclick = async () => {
-          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("invert"); return; }
+        aiCreateBtn.onclick = async () => {
+          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome("create"); return; }
           if (!await _checkOllamaOrWarn()) return;
-          runAiAction("invert");
+          runAiAction("create");
         };
         
         // --- Row 2 bar ---
@@ -7790,6 +7490,15 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         editorWrap.appendChild(textEl);
         editorWrap.appendChild(variationsContainer);
         editorWrap.appendChild(singleActionRow);
+        if (_epeOwnerNode) {
+          _nameMarks = _epeNameMarks(textEl, () =>
+            _epeLayoutNames(_epeOwnerNode._epeBoxes && _epeOwnerNode._epeBoxes.get()));
+          const _pd = _epeOwnerNode._epeDispose;
+          _epeOwnerNode._epeDispose = () => {
+            try { _pd && _pd(); } catch (_e) {}
+            _nameMarks.dispose();
+          };
+        }
 
         // --- Footer: Wireless targets ---
         // Wireless targets live in node.properties so they persist in the
@@ -7970,12 +7679,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // cannot unwind the three restores below it either — which is how
               // a bad epe_style used to take the threads and the panel layout
               // down with it.
-              // ONE TRY EACH, not one for the four.
+              // ONE TRY EACH, not one for all.
               //
-              // These read `epe_style` and `epe_ui` out of a shared,
-              // hand-editable workflow file, and this function has the
-              // precedent on record: a workflow-supplied
-              // `epe_style.sliders.__proto__` threw out of _epeStyleRestore
+              // These read their state out of a shared, hand-editable workflow
+              // file, and this function has the precedent on record: a
+              // malformed value threw out of a since-removed style restore
               // into the blanket catch below, so _epeUiRestore never ran and
               // the saved threads and panel layout were dropped on every open
               // of that file. That one site was hardened; its siblings were
@@ -7985,7 +7693,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // on this one's.
               try { if (_epeOwnerNode._epeThreadsRestore) _epeOwnerNode._epeThreadsRestore(); } catch (_e2) {}
               try { if (_epeOwnerNode._epeTabRestore) _epeOwnerNode._epeTabRestore(); } catch (_e2) {}
-              try { if (_epeOwnerNode._epeStyleRestore) _epeOwnerNode._epeStyleRestore(); } catch (_e2) {}
               try { if (_epeOwnerNode._epeUiRestore) _epeOwnerNode._epeUiRestore(); } catch (_e2) {}
               // LAST, once, and only here.
               //
@@ -8508,10 +8215,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // _epeTabRestore.
         //
         // It used to live at the top of _epeUiRestore, which
-        // _epeRefreshFromProps calls THIRD:
+        // _epeRefreshFromProps calls later:
         //
         //     _epeTabRestore();   // ends with _iePersistThreads() in a finally
-        //     _epeStyleRestore();
         //     _epeUiRestore();    // <- the only thing that LOADS the threads
         //
         // On a fresh node `_ieThreads` is still {} when that finally fires, and
@@ -8598,15 +8304,13 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // runs during the initial _setRpTab, which happens before the divider is
         // built — a `let` read before its declaration throws (temporal dead zone).
         let _libCollapsed = false;
-        // Same reasoning for the other two collapsible edges. Both are built far
-        // below (the rail divider near the action rail, the tuning divider at the
-        // end of layout assembly) but _epePersistUi is defined above them and runs
-        // on the first _setRpTab, so these must exist by then.
-        let _railCollapsed = false, _railW = 0;
+        // Same reasoning for the other collapsible edge: the tuning divider is
+        // built at the end of layout assembly, but _epePersistUi is defined above
+        // it and runs on the first _setRpTab, so this must exist by then.
         let _tuneH = 0;
 
         // Marks whether the active review came from Instruct Edit. Committing an
-        // Enhance / Variations / Inverter result replaces the prompt wholesale,
+        // Enhance / Create / Variations result replaces the prompt wholesale,
         // which makes the existing direction stale — committing an instruct
         // result does not, because the thread is what produced it.
         let _ieReviewIsInstruct = false;
@@ -8818,7 +8522,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         let _ieRunSequence = () => {};
 
         // Shared collapse chevron — points sideways when closed, down when open,
-        // matching the Style tuning header. Used by Instruct Edit sequence cards
+        // Used by Instruct Edit sequence cards
         // and by the Favorites / Snippets cards.
         const _mkChevron = () => {
           const c = document.createElement("span");
@@ -8888,7 +8592,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // every match, so deleting the corrupted card deleted a real one
           // with it. Worse, mapping over the RAW array read `.id` off a
           // `null` — legal JSON — and threw straight out of a function that
-          // _setRpTab("favorites") calls at build time with no try/catch, so
+          // _setRpTab can call at build time with no try/catch, so
           // the node stopped constructing entirely.
           //
           // Filter first, window second, and carry the indices.
@@ -8899,7 +8603,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             const _over = _libIdx.length - LIB_MAX_COUNT;
             if (!_epeStoreOverflowWarned) {
               // See _ieSeqLoad: latch only on delivery. THIS is the call that
-              // throws — _setRpTab("favorites") runs at build time and reaches
+              // throws — _setRpTab can run at build time and reaches
               // here through _renderRpBody, long before `const _toast` is
               // initialised. Left unlatched, the next open of the pane (an
               // event handler, where _toast exists) delivers it.
@@ -9018,8 +8722,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
         // ── Tab bar ──────────────────────────────────────────────────────
         const rpTabs = document.createElement("div");
-        // Compact spacing — a third tab row was added, so the block is tightened
-        // to keep the overall vertical footprint roughly where it was.
         rpTabs.style.cssText = "display:flex;flex-direction:column;gap:4px;flex-shrink:0;background:#12171f;padding:5px 8px 4px;";
         // Flex centring keeps labels on the optical centre in both axes
         // regardless of length; min-height stops short labels collapsing.
@@ -9032,20 +8734,17 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
         const rpTabRow1 = document.createElement("div");
         rpTabRow1.style.cssText = "display:flex;";
+        // Row 2 carries what belongs to the current prompt tab, not the collections.
         const rpTabRow2 = document.createElement("div");
         rpTabRow2.style.cssText = "display:flex;";
-        // Row 3 carries Instruct Edit alone, full width \u2014 it's a different kind
-        // of thing from the browsers and collections, and the label needs room.
-        const rpTabRow3 = document.createElement("div");
-        rpTabRow3.style.cssText = "display:flex;";
 
         [
-          ["civitai",   "Civitai",   "Browse Civitai image/video prompts",        rpTabRow1],
-          ["genur",     "Genur.art", "Browse Genur.art image prompts",             rpTabRow1],
-          ["workflows", "Workflows", "Search and load ComfyUI workflows",          rpTabRow2],
-          ["favorites", "Favorites", "Saved prompts \u2014 click a card to load into editor", rpTabRow2],
-          ["snippets",  "Snippets",  "Reusable fragments \u2014 click a card to insert at cursor", rpTabRow2],
-          ["instruct",  "Instruct Edit", "Your prompt's direction \u2014 live thread and saved sequences", rpTabRow3]
+          ["enhance",   "Enhance",   "Improve or create a prompt, or get one from an image or video", rpTabRow1],
+          ["favorites", "Favorites", "Saved prompts \u2014 click a card to load into editor", rpTabRow1],
+          ["snippets",  "Snippets",  "Reusable fragments \u2014 click a card to insert at cursor", rpTabRow1],
+          ["boxes",     "Boxes", "Bounding boxes of this prompt tab \u2014 sent to the Stagehand node on Run", rpTabRow2],
+          ["replace",   "Replace", "Replace a name in the prompt and the box texts", rpTabRow2],
+          ["instruct",  "Instruct Edit", "Your prompt's direction \u2014 live thread and saved sequences", rpTabRow2]
         ].forEach(([id, label, title, row]) => {
           const tab = document.createElement("div");
           tab.textContent=label; tab.title=title;
@@ -9057,7 +8756,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
         // Segmented-bar shaping: round outer corners; overlap by 1px so shared
         // edges don't double but every tab keeps a full 4-sided border.
-        [rpTabRow1, rpTabRow2, rpTabRow3].forEach(row => {
+        [rpTabRow1, rpTabRow2].forEach(row => {
           const kids = Array.from(row.children);
           kids.forEach((t, i) => {
             if (kids.length === 1) t.style.borderRadius = "8px";
@@ -9069,7 +8768,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
         rpTabs.appendChild(rpTabRow1);
         rpTabs.appendChild(rpTabRow2);
-        rpTabs.appendChild(rpTabRow3);
 
         // ── Body container ───────────────────────────────────────────────
         const rpBody = document.createElement("div");
@@ -9130,1647 +8828,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           "flex:1;overflow-y:auto;padding:5px 6px;" +
           "display:flex;flex-direction:column;gap:6px;min-height:0;";
 
-        // ── Media type state (shared across tabs that support it) ────────
-        let _rpMediaType = "image"; // "image" | "video"
-
-        // ── Media bar (Image / Video / Get Workflow) ─────────────────────
-        // Shown below the tab bar only on tabs that support media switching.
-        // Tabs that support Image/Video: civitai
-        // Tabs that support Get Workflow button: civitai, genur (PNG metadata)
-        const _MEDIA_TABS     = new Set(["civitai"]);
-        const _WORKFLOW_TABS  = new Set(["civitai", "genur"]);
-
-        const rpMediaBar = document.createElement("div");
-        rpMediaBar.style.cssText =
-          "display:none;flex-shrink:0;padding:4px 6px;gap:4px;" +
-          "border-bottom:1px solid #1c2431;background:#12171f;align-items:center;";
-
-        const _mkMediaBtn = (label, title) => {
-          const b = document.createElement("button");
-          b.textContent = label; b.title = title;
-          b.style.cssText =
-            "background:#161d28;border:1px solid #202a38;border-radius:3px;" +
-            "color:#5b6b7e;font-size:10px;font-weight:600;padding:2px 9px;" +
-            "cursor:pointer;font-family:inherit;transition:color .1s,border-color .1s,background .1s;";
-          b.onmouseenter = () => { if (!b._active) { b.style.background="#202a38"; b.style.color="#aab8c8"; } };
-          b.onmouseleave = () => { if (!b._active) { b.style.background="#161d28"; b.style.color=b._disabled?"#24303f":"#5b6b7e"; } };
-          return b;
-        };
-
-        const rpMediaImgBtn  = _mkMediaBtn("Image",  "Show images");
-        const rpMediaVidBtn  = _mkMediaBtn("Video",  "Show videos");
-        const rpGetWfBtn     = _mkMediaBtn("\u21af Workflow", "No workflow detected in this image");
-        rpGetWfBtn.style.marginLeft = "auto";
-        rpGetWfBtn.style.display    = "none";
-        rpGetWfBtn._disabled        = true;
-        rpGetWfBtn.style.color      = "#24303f";
-        rpGetWfBtn.style.cursor     = "default";
-        rpGetWfBtn.onmouseenter = () => {
-          if (!rpGetWfBtn._disabled) { rpGetWfBtn.style.background="#1a3d2b"; rpGetWfBtn.style.borderColor="rgba(109,184,232,0.9)"; }
-        };
-        rpGetWfBtn.onmouseleave = () => {
-          if (!rpGetWfBtn._disabled) { rpGetWfBtn.style.background="rgba(109,184,232,0.18)"; rpGetWfBtn.style.borderColor="rgba(109,184,232,0.6)"; }
-          else { rpGetWfBtn.style.background="#161d28"; rpGetWfBtn.style.borderColor="#202a38"; }
-        };
-
-        // Cache: imageUrl -> hasWorkflow (boolean). The probe reply used to
-        // be cached whole — entire workflow graphs — but was only ever read
-        // for this boolean, and the Load button re-downloads anyway.
-        // Bounded: oldest entries drop past 300.
-        const _wfProbeCache = new Map();
-        const _wfProbeSet = (url, has) => {
-          if (_wfProbeCache.size >= 300) {
-            const oldest = _wfProbeCache.keys().next().value;
-            _wfProbeCache.delete(oldest);
-          }
-          _wfProbeCache.set(url, !!has);
-        };
-
-        // Fire-and-forget /extract-workflow probes fire once per scrolled
-        // detail card open. Without an abort handle, a probe still in
-        // flight when the node is disposed will resolve into the destroyed
-        // editor's DOM via _setGetWfBtn. Wire every probe through an
-        // AbortController, and abort them all in _epeDispose.
-        const _wfProbeAborts = new Set();
-        const _wfProbeStart = () => {
-          const ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
-          if (ac) _wfProbeAborts.add(ac);
-          return ac;
-        };
-        const _wfProbeDone = (ac) => {
-          if (ac) _wfProbeAborts.delete(ac);
-        };
-
-        const _setMediaBtn = (type) => {
-          _rpMediaType = type;
-          [rpMediaImgBtn, rpMediaVidBtn].forEach(b => {
-            b._active = (b === (type === "image" ? rpMediaImgBtn : rpMediaVidBtn));
-            b.style.background   = b._active ? "#1c2431" : "#161d28";
-            b.style.color        = b._active ? "rgba(109,184,232,0.85)" : "#5b6b7e";
-            b.style.borderColor  = b._active ? "rgba(109,184,232,0.3)" : "#202a38";
-          });
-        };
-        _setMediaBtn("image");
-
-        rpMediaImgBtn.onclick = () => { if (_rpMediaType === "image") return; _setMediaBtn("image"); _resetActiveTab(); };
-        rpMediaVidBtn.onclick = () => { if (_rpMediaType === "video") return; _setMediaBtn("video"); _resetActiveTab(); };
-
-        // _resetActiveTab: clears and re-triggers a fresh search on the current tab
-        const _resetActiveTab = () => {
-          if (_rpActive === "civitai") {
-            // Same stale-page defense as doSearch: bump the generation so a
-            // page still in flight for the OTHER media type cannot land in
-            // the freshly cleared list, and reset the error/empty counters
-            // it may have accumulated.
-            _civState.gen = (_civState.gen || 0) + 1;
-            _civState.run = (_civState.run || 0) + 1;
-            _civState.fails = 0; _civState.empties = 0;
-            _civState.query = ""; _civState.page = 1; _civState.nextCursor = null;
-            _civState.loading = false; _civState.exhausted = false; _civState.results = [];
-            // Release any <video> src attrs before shedding — the media
-            // toggle (Image ↔ Video) walks this path, and shedding 600
-            // video cards without pause+detach pins ~12 MB per toggle.
-            // Same rationale as doSearch; see _epeReleaseVideosIn.
-            _epeReleaseVideosIn(civList);
-            while (civList.lastChild) civList.removeChild(civList.lastChild);
-            // Sentinel FIRST. Cards are inserted before the sentinel, so
-            // appending the status first pins the retry message above every
-            // card — the engine's own doSearch was fixed for exactly this and
-            // this twin, which the image/video toggle calls, was not.
-            civList.appendChild(civSentinel);
-            civList.appendChild(civStatus);
-            civStatus.style.display = "none";
-            // Empty query is valid now (browse the featured feed), so always load.
-            _civState.query = civSearchInput.value.trim();
-            requestAnimationFrame(() => _civLoadMore());
-          } else if (_rpActive === "genur") {
-            _genurState.gen = (_genurState.gen || 0) + 1;
-            _genurState.run = (_genurState.run || 0) + 1;
-            _genurState.fails = 0; _genurState.empties = 0;
-            _genurState.page = 1;
-            _genurState.loading = false; _genurState.exhausted = false; _genurState.results = [];
-            // Defensive: genur cards do not currently mount <video>, but if
-            // a future card shape does, this covers it — same class as the
-            // civ leak just above.
-            _epeReleaseVideosIn(genurList);
-            while (genurList.lastChild) genurList.removeChild(genurList.lastChild);
-            genurList.appendChild(genurSentinel);
-            genurList.appendChild(genurStatus);
-            genurStatus.style.display = "none";
-            // Empty query is valid (browse feed), so always load.
-            _genurState.query = genurSearchInput.value.trim();
-            requestAnimationFrame(() => _genurLoadMore());
-          }
-        };
-
-        // Get Workflow button state — called from detail panels when image loads
-        const _setGetWfBtn = (enabled, imageUrl) => {
-          rpGetWfBtn._pendingImageUrl = enabled ? imageUrl : null;
-          rpGetWfBtn._disabled = !enabled;
-          // Disabling forgets which image an in-flight probe belongs to, so a
-          // late reply can only arm the button if its own detail is still up.
-          if (!enabled) rpGetWfBtn._probeUrl = null;
-          // Stamped so a deferred disarm can tell whether the button still
-          // belongs to the image it was scheduled for.
-          rpGetWfBtn._armToken = (rpGetWfBtn._armToken || 0) + 1;
-          if (enabled) {
-            rpGetWfBtn.textContent       = "\u2b07 Load Workflow";
-            rpGetWfBtn.title             = "ComfyUI workflow found \u2014 click to open in a new canvas tab";
-            rpGetWfBtn.style.color       = "#b8f0d8";
-            rpGetWfBtn.style.cursor      = "pointer";
-            rpGetWfBtn.style.borderColor = "rgba(109,184,232,0.6)";
-            rpGetWfBtn.style.background  = "rgba(109,184,232,0.18)";
-            rpGetWfBtn.style.fontWeight  = "700";
-            rpGetWfBtn.style.fontSize    = "10px";
-          } else {
-            rpGetWfBtn.textContent       = "\u21af Workflow";
-            rpGetWfBtn.title             = "No workflow detected in this image";
-            rpGetWfBtn.style.color       = "#24303f";
-            rpGetWfBtn.style.cursor      = "default";
-            rpGetWfBtn.style.borderColor = "#202a38";
-            rpGetWfBtn.style.background  = "#161d28";
-            rpGetWfBtn.style.fontWeight  = "600";
-            rpGetWfBtn.style.fontSize    = "10px";
-          }
-        };
-        _setGetWfBtn(false, null);
-
-        rpGetWfBtn.onclick = async () => {
-          if (rpGetWfBtn._disabled || !rpGetWfBtn._pendingImageUrl) return;
-          // Re-entrancy guard: a second click during Fetching used to fire
-          // a second /extract-workflow request and open TWO new canvas tabs
-          // for the same image. `_fetching` gates the whole handler; the
-          // `finally` clears it on both success and error paths.
-          if (rpGetWfBtn._fetching) return;
-          rpGetWfBtn._fetching = true;
-          rpGetWfBtn.textContent = "Fetching\u2026";
-          rpGetWfBtn.style.cursor = "default";
-          try {
-            const resp = await api.fetchApi("/epe/prompts/extract-workflow", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ imageUrl: rpGetWfBtn._pendingImageUrl }),
-            });
-            const data = await resp.json();
-            if (resp.status === 403) throw new Error("\u26a0 Login required on Civitai to download this workflow");
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            if (data.error) throw new Error(data.error);
-            if (!data.hasWorkflow || !data.workflow) {
-              rpGetWfBtn.textContent = "No workflow";
-              // Stamped: opening another image inside these two seconds
-              // re-arms the shared button, and this timer used to disable it
-              // anyway — so a workflow that WAS available read as absent.
-              {
-                const _tok = rpGetWfBtn._armToken;
-                setTimeout(() => {
-                  if (rpGetWfBtn._armToken !== _tok) return;
-                  rpGetWfBtn.textContent = "\u21af Workflow";
-                  _setGetWfBtn(false, null);
-                }, 2000);
-              }
-              return;
-            }
-            rpGetWfBtn.textContent = "Loading\u2026";
-            await _epeOpenTemplate(data.workflow, data.workflowFormat || "graph");
-            rpGetWfBtn.textContent = "\u21af Workflow";
-            _setGetWfBtn(false, null);
-          } catch(e) {
-            rpGetWfBtn.textContent = "Error";
-            {
-              const _tok = rpGetWfBtn._armToken;
-              setTimeout(() => {
-                if (rpGetWfBtn._armToken !== _tok) return;
-                rpGetWfBtn.textContent = "\u21af Workflow";
-                _setGetWfBtn(rpGetWfBtn._pendingImageUrl ? true : false, rpGetWfBtn._pendingImageUrl);
-              }, 2000);
-            }
-          } finally {
-            rpGetWfBtn._fetching = false;
-          }
-        };
-
-        rpMediaBar.appendChild(rpMediaImgBtn);
-        rpMediaBar.appendChild(rpMediaVidBtn);
-        rpMediaBar.appendChild(rpGetWfBtn);
-
-        // ── Workflow panel state ─────────────────────────────────────────
-        // Building this panel makes it the owner of the shared cache, so an
-        // earlier closure still holding a load cannot write over it. This is
-        // deliberately NOT the search generation: bumping that here aborted
-        // whatever a sibling node happened to have in flight.
-        // `let`, not `const`: _wfDoSearch re-claims the pane when the user
-        // runs a search in it, so a second node cannot wipe the first node's
-        // cache and then be refused permission to refill it.
-        let _wfEpoch = ++_epeWfOwner;
-        let _wfState = { query: "", page: 1, cursor: "", loading: false, exhausted: false, results: [] };
-        // Loop protection: some upstream cursor implementations return the
-        // SAME cursor forever, which was measured at 30 fetches → 600 cards
-        // → 20 distinct items on Civitai video queries. If the server hands
-        // us back the cursor we just used, treat it as exhausted rather than
-        // paging forever into duplicates.  Retains the "|| old" fallback for
-        // the separate case where the server simply omits nextCursor.
-        //
-        // Also: some cursor APIs signal end-of-list with an EMPTY-STRING
-        // nextCursor (rather than omitting the field). Falsy but distinct
-        // from "field not present". Treat "" as end.
-        const _wfAdvanceCursor = (nextCursor) => {
-          // Empty-string cursor = end signal, but ONLY on the query path.
-          //
-          // /epe/prompts/search-workflows returns `nextCursor: ""` together
-          // with `hasMore: true` for every BROWSE page — deliberately, because
-          // browse pages by number and the client owns the number (api.py says
-          // so at its own `next_cursor = cur if query else ""`). Reading that
-          // as end-of-list killed the pane on page 1 of every browse: the
-          // happy path lands the items BEFORE calling this, so results.length
-          // was already 20 when the guard ran. And the branch never sets
-          // wfStatus visible, so the retry control was not even clickable —
-          // then `exhausted` was cached and restored on the next rebuild.
-          //
-          // The livelock this guard exists for is query-only anyway: browse
-          // advances `_wfState.page` on every pass, so it cannot re-serve
-          // page 1 forever. `hasMore` is the authority there, and the caller
-          // already honours it.
-          if (typeof nextCursor === "string" && nextCursor === ""
-              && _wfState.query
-              && (_wfState.cursor || _wfState.results.length > 0)) {
-            _wfState.exhausted = true;
-            return;
-          }
-          if (nextCursor && nextCursor === _wfState.cursor && _wfState.results.length > 0) {
-            _wfState.exhausted = true;
-            return;
-          }
-          _wfState.cursor = nextCursor || _wfState.cursor;
-        };
-        // Per-instance, like wfSpinner itself: a module-scope counter meant a
-        // rebuilt node could never hide its own spinner, because the other
-        // instance still held a count.
-        let _wfInFlight = 0;
-        // Consecutive hard failures. One blip should not kill the list.
-        let _wfFails = 0;
-        // Consecutive upstream pages on which every result was login-gated.
-        // Bounds one attempt; deliberately NOT cached, see the soft stop below.
-        let _wfEmpties = 0;
-        // Which load is the latest for THIS panel. A superseded run used to
-        // clear `loading` on its way out even when a newer load still held
-        // it, and the scroll observer then fetched the same cursor twice.
-        let _wfRun = 0;
-
-        // ── Civitai placeholder ──────────────────────────────────────────
-        // ══════════════════════════════════════════════════════════════════
-        // PHASE 3 — CIVITAI BROWSER
-        // ══════════════════════════════════════════════════════════════════
-
-        // ── Prompt cleaner ───────────────────────────────────────────────
-        // How much of a prompt the CARD preview considers. The preview is a
-        // two-line clamp, so cleaning more than this to display ~120
-        // characters is pure waste — and twenty cards of it is a freeze.
-        const _CIV_PREVIEW_CHARS = 4096;
-
-        // `limit` truncates before any work and is passed only by the card
-        // builders. The detail panel and "Use Prompt" pass nothing, because
-        // there the whole prompt is the point.
-        const _civCleanPrompt = (raw, limit) => {
-          if (!raw) return "";
-          // Upstream `prompt` is not guaranteed to be a string. The Genur path
-          // passes it through with no coercion, and a numeric one reached
-          // `raw.replace` — not a function — which threw out of the card
-          // builder and cost the whole page of results.
-          let s = (typeof raw === "string") ? raw : String(raw);
-          if (limit && s.length > limit) s = s.slice(0, limit);
-          // The inner runs below are BOUNDED, and that is the whole fix.
-          // `[^)]+` before a required ':' makes every '(' an attempt that
-          // scans to the end of the string and backtracks the whole way:
-          // 16 KB of '(' 0.286 s, 32 KB 1.117 s, 64 KB 4.224 s, 128 KB
-          // 17.108 s — quadratic, on a stranger's text, once per card in a
-          // synchronous render loop. With the cap a failed attempt costs the
-          // cap instead of the string: 128 KB 0.269 s, 1 MB 2.098 s.
-          //
-          // 256 for a tag body (a LoRA name is tens of characters) and 512
-          // for a weighted group (a phrase). Both sit far above anything real,
-          // so nothing that used to be stripped survives now.
-          // Strip LoRA tags: <lora:name:weight>
-          s = s.replace(/<lora:[^>]{0,256}>/gi, "");
-          // Strip embedding tags: <embedding:name>
-          s = s.replace(/<embedding:[^>]{0,256}>/gi, "");
-          // Strip weighted parens: (word:1.2) or (word word:0.8) -> word word
-          s = s.replace(/\(([^)]{1,512}):\d+(\.\d+)?\)/g, (_, inner) => inner.trim());
-          // Strip weighted brackets: [word] or [word:1.2] -> word
-          s = s.replace(/\[([^\]]{1,512}?)(?::\d+(?:\.\d+)?)?\]/g, (_, inner) => inner.trim());
-          // Strip remaining bare :number patterns left over (e.g. ":0.8")
-          s = s.replace(/:\d+(\.\d+)?/g, "");
-          // Collapse multiple commas/spaces
-          s = s.replace(/,\s*,+/g, ",");
-          s = s.replace(/\s{2,}/g, " ");
-          // Clean leading/trailing commas and spaces per segment
-          s = s.split(",").map(t => t.trim()).filter(t => t.length > 0).join(", ");
-          return s.trim();
-        };
-
-        // ── Civitai API state ─────────────────────────────────────────────
-        const _civState = {
-          query:    "",
-          sort:     "Most Reactions",  // "Most Reactions" | "Newest"
-          period:   "Week",           // "" | "Week" | "Month" | "6Month" | "Year"
-          baseModel:"",               // "" = any, or "Flux.1 D", "SD 1.5", "SDXL 1.0" etc
-          baseModels: [],             // selected base models to filter by ([] = all)
-          nextCursor: null,           // Civitai's REST API pages by cursor, not offset
-          page:     1,
-          loading:  false,
-          exhausted:false,
-          results:  [],
-        };
-
-        // ── Civitai panel DOM ────────────────────────────────────────────
-        const rpCivPanel = document.createElement("div");
-        rpCivPanel.style.cssText = "flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0;";
-
-        // ── Filter bar ───────────────────────────────────────────────────
-        const civFilterBar = document.createElement("div");
-        civFilterBar.style.cssText =
-          "flex-shrink:0;padding:5px 6px;border-bottom:1px solid #1c2431;" +
-          "display:flex;flex-direction:column;gap:4px;background:#12171f;";
-
-        // Callout banner
-        const civCallout = document.createElement("div");
-        civCallout.style.cssText =
-          "display:flex;align-items:center;gap:5px;padding:4px 6px;" +
-          "background:rgba(100,160,255,0.07);border:1px solid rgba(100,160,255,0.15);" +
-          "border-radius:3px;margin-bottom:1px;";
-        const civCalloutIcon = document.createElement("span");
-        civCalloutIcon.textContent = "\uD83D\uDD0D";
-        civCalloutIcon.style.cssText = "font-size:10px;flex-shrink:0;";
-        const civCalloutText = document.createElement("span");
-        civCalloutText.textContent = "Browse Civitai images, or type words to match against prompt text \u2014 use any prompt as inspiration";
-        civCalloutText.style.cssText = "font-size:9px;color:rgba(100,160,255,0.7);line-height:1.4;";
-        civCallout.appendChild(civCalloutIcon);
-        civCallout.appendChild(civCalloutText);
-        civFilterBar.appendChild(civCallout);
-
-        // Search row
-        const civSearchRow = document.createElement("div");
-        civSearchRow.style.cssText = "display:flex;gap:4px;";
-        const civSearchInput = document.createElement("input");
-        civSearchInput.type = "text";
-        civSearchInput.placeholder = "Match words in prompts, or leave empty to browse\u2026";
-        civSearchInput.value = "";
-        civSearchInput.style.cssText =
-          "flex:1;background:#0b0f15;border:1px solid #1c2431;border-radius:3px;" +
-          "color:#c2cddb;font-size:10px;padding:3px 7px;outline:none;font-family:inherit;";
-        civSearchInput.onfocus = () => { civSearchInput.style.borderColor="#28364a"; };
-        civSearchInput.onblur  = () => { civSearchInput.style.borderColor="#1c2431"; };
-        const civSearchBtn = document.createElement("button");
-        civSearchBtn.textContent = "Search";
-        civSearchBtn.style.cssText =
-          "background:#161d28;border:1px solid #202a38;border-radius:3px;" +
-          "color:#7a8a9c;font-size:9px;padding:2px 8px;cursor:pointer;font-family:inherit;" +
-          "white-space:nowrap;transition:color .1s,background .1s;";
-        civSearchBtn.onmouseenter = () => { civSearchBtn.style.background="#202a38"; civSearchBtn.style.color="#c2cddb"; };
-        civSearchBtn.onmouseleave = () => { civSearchBtn.style.background="#161d28"; civSearchBtn.style.color="#7a8a9c"; };
-        civSearchRow.appendChild(civSearchInput);
-        civSearchRow.appendChild(civSearchBtn);
-
-        // Sort + Period row
-        const civSortRow = document.createElement("div");
-        civSortRow.style.cssText = "display:flex;gap:3px;flex-wrap:wrap;";
-
-        const _mkChip = (label, groupKey, value, isActive) => {
-          const c = document.createElement("button");
-          c.textContent = label;
-          c._groupKey = groupKey;
-          c._value = value;
-          c._on = isActive;
-          const _applyChipStyle = () => {
-            c.style.cssText =
-              "font-size:11px;padding:2px 7px;border-radius:2px;cursor:pointer;" +
-              "font-family:inherit;transition:color .1s,background .1s,border-color .1s;" +
-              (c._on
-                ? "background:#202a38;border:1px solid #4e5c6e;color:#c2cddb;"
-                : "background:#12171f;border:1px solid #1c2431;color:#4e5c6e;");
-          };
-          _applyChipStyle();
-          c.onmouseenter = () => { if(!c._on) { c.style.color="#7a8a9c"; c.style.borderColor="#28364a"; } };
-          c.onmouseleave = () => { if(!c._on) { c.style.color="#4e5c6e"; c.style.borderColor="#1c2431"; } };
-          c._setOn = (on) => { c._on = on; _applyChipStyle(); };
-          c.onclick = () => {
-            // Deactivate siblings in same group
-            civFilterBar.querySelectorAll("button[data-civ-group='"+groupKey+"']").forEach(b => b._setOn && b._setOn(false));
-            c._setOn(true);
-            _civState[groupKey] = value;
-            _civDoSearch();
-          };
-          c.dataset.civGroup = groupKey;
-          return c;
-        };
-
-        // Sort chips
-        [["Most Reactions","Most Reactions"],["Most Collected","Most Collected"],["Newest","Newest"]].forEach(([label,val]) => {
-          civSortRow.appendChild(_mkChip(label,"sort",val, _civState.sort===val));
-        });
-
-        const civPeriodRow = document.createElement("div");
-        civPeriodRow.style.cssText = "display:flex;gap:3px;flex-wrap:wrap;align-items:center;";
-        // No 6Month bucket exists on Civitai's public API, so that chip is gone.
-        [["All Time",""],["Day","Day"],["Week","Week"],["Month","Month"],["Year","Year"]].forEach(([label,val]) => {
-          civPeriodRow.appendChild(_mkChip(label,"period",val, _civState.period===val));
-        });
-
-        // "Models" multi-select dropdown — filter the feed by one or more base
-        // models. Empty selection = all models. The panel is inline (normal
-        // flow) so it can't be clipped by the panel's overflow:hidden.
-        const _CIV_MODELS = [
-          "Illustrious", "SDXL 1.0", "Pony", "Flux.1 D", "ZImageTurbo", "Qwen",
-          "SDXL Lightning", "Flux.2 Klein 9B", "ZImageBase", "Krea 2", "Flux.2 D",
-          "OpenAI", "Nano Banana", "Seedream", "Ernie", "Imagen4", "Grok",
-        ];
-        const civModelsBtn = document.createElement("button");
-        civModelsBtn.style.cssText =
-          "font-size:11px;padding:2px 7px;border-radius:2px;cursor:pointer;margin-left:6px;" +
-          "font-family:inherit;background:#12171f;border:1px solid #1c2431;color:#7a8a9c;" +
-          "transition:color .1s,background .1s,border-color .1s;white-space:nowrap;";
-        const _updateModelsBtn = () => {
-          const n = _civState.baseModels.length;
-          civModelsBtn.textContent = (n ? "Models (" + n + ")" : "Models") + " ▾";
-          civModelsBtn.style.color       = n ? "#c2e2f8" : "#7a8a9c";
-          civModelsBtn.style.borderColor = n ? "#4e5c6e" : "#1c2431";
-          civModelsBtn.style.background  = n ? "#202a38" : "#12171f";
-        };
-        _updateModelsBtn();
-        civPeriodRow.appendChild(civModelsBtn);
-
-        // Dropdown panel — hidden until the button is clicked.
-        const civModelsPanel = document.createElement("div");
-        civModelsPanel.style.cssText =
-          "display:none;flex-wrap:wrap;gap:3px;padding:5px;margin-top:1px;" +
-          "max-height:150px;overflow-y:auto;background:#0d1119;" +
-          "border:1px solid #1c2431;border-radius:3px;";
-        const _mkModelChip = (name) => {
-          const c = document.createElement("button");
-          c.textContent = name;
-          const _sel = () => _civState.baseModels.indexOf(name) >= 0;
-          const _style = () => {
-            c.style.cssText =
-              "font-size:10px;padding:2px 6px;border-radius:2px;cursor:pointer;" +
-              "font-family:inherit;transition:color .1s,background .1s,border-color .1s;" +
-              (_sel()
-                ? "background:#202a38;border:1px solid #4e5c6e;color:#c2e2f8;"
-                : "background:#12171f;border:1px solid #1c2431;color:#6a7a8d;");
-          };
-          _style();
-          c.onmouseenter = () => { if(!_sel()){ c.style.color="#a8b6c6"; c.style.borderColor="#28364a"; } };
-          c.onmouseleave = () => { if(!_sel()){ c.style.color="#6a7a8d"; c.style.borderColor="#1c2431"; } };
-          c.onclick = () => {
-            const i = _civState.baseModels.indexOf(name);
-            if (i >= 0) _civState.baseModels.splice(i, 1);
-            else        _civState.baseModels.push(name);
-            _style();
-            _updateModelsBtn();
-            _civDoSearch();
-          };
-          return c;
-        };
-        _CIV_MODELS.forEach(m => civModelsPanel.appendChild(_mkModelChip(m)));
-        // Clear-all chip
-        const civModelsClear = document.createElement("button");
-        civModelsClear.textContent = "✕ Clear";
-        civModelsClear.style.cssText =
-          "font-size:10px;padding:2px 6px;border-radius:2px;cursor:pointer;font-family:inherit;" +
-          "background:#161d28;border:1px solid #202a38;color:#7a8a9c;";
-        civModelsClear.onclick = () => {
-          if (_civState.baseModels.length === 0) return;
-          _civState.baseModels = [];
-          // Re-render chips to reflect the cleared state.
-          civModelsPanel.innerHTML = "";
-          _CIV_MODELS.forEach(m => civModelsPanel.appendChild(_mkModelChip(m)));
-          civModelsPanel.appendChild(civModelsClear);
-          _updateModelsBtn();
-          _civDoSearch();
-        };
-        civModelsPanel.appendChild(civModelsClear);
-
-        civModelsBtn.onclick = () => {
-          civModelsPanel.style.display = (civModelsPanel.style.display === "none") ? "flex" : "none";
-        };
-
-        civFilterBar.appendChild(civSearchRow);
-        civFilterBar.appendChild(civSortRow);
-        civFilterBar.appendChild(civPeriodRow);
-        civFilterBar.appendChild(civModelsPanel);
-
-        // pause() alone releases nothing — the media resource is retained by
-        // the <video>'s src attribute. A card list of 600 removed <video>
-        // elements on a video-heavy Civitai query pins ~12 MB per new search
-        // until GC. Same lesson _epeDispose already applies, spelled out in
-        // its own comment: "src+load(), not just pause(): pause stops
-        // playback, it does not release the media resource." Call this
-        // BEFORE removeChild/innerHTML="" on any subtree that may contain
-        // one.
-        const _epeReleaseVideosIn = (root) => {
-          if (!root) return;
-          const list = (root.tagName === "VIDEO")
-            ? [root]
-            : (root.querySelectorAll ? root.querySelectorAll("video") : []);
-          for (const v of list) {
-            try { v.pause(); v.removeAttribute("src"); v.load(); } catch (_e) {}
-          }
-        };
-
-        // ── Card list (scrollable, infinite) ────────────────────────────
-        const civList = document.createElement("div");
-        civList.style.cssText =
-          "flex:1;overflow-y:auto;padding:5px 6px 5px 6px;min-height:0;box-sizing:border-box;" +
-          "overflow-x:hidden;";
-
-        // ── Status / empty state ─────────────────────────────────────────
-        const civStatus = document.createElement("div");
-        civStatus.style.cssText = "color:#31415a;font-size:10px;text-align:center;padding:16px 10px;line-height:1.8;";
-        civStatus.innerHTML = "Enter a search term and press<br><em>Enter</em> or <em>Search</em>.";
-        civList.appendChild(civStatus);
-
-        // ── Spinner ──────────────────────────────────────────────────────
-        const civSpinner = document.createElement("div");
-        civSpinner.style.cssText =
-          "color:#31415a;font-size:9px;text-align:center;padding:10px;display:none;flex-shrink:0;";
-        civSpinner.textContent = "Loading\u2026";
-
-        // ── Assemble panel ───────────────────────────────────────────────
-        rpCivPanel.appendChild(civFilterBar);
-        rpCivPanel.appendChild(civList);
-        rpCivPanel.appendChild(civSpinner);
-
-        // ── Detail panel (hidden, slides over list) ───────────────────────
-        const civDetail = document.createElement("div");
-        civDetail.style.cssText = "display:none;flex:1;flex-direction:column;overflow:hidden;min-height:0;";
-        rpCivPanel.appendChild(civDetail);
-
-        const _showCivDetail = (item) => {
-          if (civDetail._cleanup) { civDetail._cleanup(); civDetail._cleanup = null; }
-          civDetail.innerHTML = "";
-          civList.style.display = "none";
-          civSpinner.style.display = "none";
-          civDetail.style.display = "flex";
-
-          const cleaned = _civCleanPrompt(item.prompt);
-
-          // ── Back header ──────────────────────────────────────────────────
-          const dHdr = document.createElement("div");
-          dHdr.style.cssText =
-            "display:flex;align-items:center;gap:6px;padding:6px 8px;" +
-            "border-bottom:1px solid #1c2431;background:#12171f;flex-shrink:0;";
-          const backBtn = document.createElement("button");
-          backBtn.textContent = "\u2190 Back to results";
-          backBtn.style.cssText =
-            "background:#19212d;border:1px solid #31415a;border-radius:3px;" +
-            "color:#aab8c8;font-size:9px;padding:2px 7px;" +
-            "cursor:pointer;font-family:inherit;flex-shrink:0;";
-          backBtn.onmouseenter = () => { backBtn.style.background="#202a38"; backBtn.style.borderColor="#4e5c6e"; backBtn.style.color="#dde6f0"; };
-          backBtn.onmouseleave = () => { backBtn.style.background="#19212d"; backBtn.style.borderColor="#31415a"; backBtn.style.color="#aab8c8"; };
-          backBtn.onclick = () => {
-            if (civDetail._cleanup) { civDetail._cleanup(); civDetail._cleanup = null; }
-            if (civDetail._activeVid) { _epeReleaseVideosIn(civDetail._activeVid); civDetail._activeVid = null; }
-            // Also reset the workflow probe button — "↯ Checking…" would
-            // otherwise stick until the in-flight probe returned (and could
-            // arm the button for an image no longer on screen).
-            try { _setGetWfBtn(false, null); } catch (_e) {}
-            civDetail.style.display = "none";
-            civList.style.display = "";
-          };
-          const dName = document.createElement("span");
-          dName.textContent = item.name || "Untitled";
-          dName.style.cssText = "font-size:9px;color:#4e5c6e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;";
-          dHdr.appendChild(backBtn);
-          dHdr.appendChild(dName);
-          civDetail.appendChild(dHdr);
-
-          // ── Scrollable body ──────────────────────────────────────────────
-          const dBody = document.createElement("div");
-          dBody.style.cssText = "flex:1;min-height:0;overflow-y:auto;padding:7px 8px;display:flex;flex-direction:column;gap:6px;";
-
-          // Full image or video
-          if (item.mediaType === "video" && item.videoUrl) {
-            const dVidWrap = document.createElement("div");
-            dVidWrap.style.cssText = "width:100%;background:#0b0f15;border-radius:3px;overflow:hidden;flex-shrink:0;";
-            const dVid = document.createElement("video");
-            dVid.src = item.videoUrl;
-            dVid.controls = true;
-            dVid.muted = true;
-            dVid.loop  = true;
-            dVid.playsInline = true;
-            dVid.style.cssText = "width:100%;display:block;max-height:240px;object-fit:contain;";
-            dVid.onerror = () => { dVidWrap.style.display="none"; };
-            dVidWrap.appendChild(dVid);
-            dBody.appendChild(dVidWrap);
-            civDetail._activeVid = dVid;
-            // Videos don't carry PNG metadata — disable workflow button
-            _setGetWfBtn(false, null);
-          } else if (item.imageUrl) {
-            const dImgWrap = document.createElement("div");
-            dImgWrap.style.cssText = "width:100%;background:#0b0f15;border-radius:3px;overflow:hidden;flex-shrink:0;";
-            const dImg = document.createElement("img");
-            dImg.src = item.imageUrl;
-            dImg.style.cssText = "width:100%;display:block;max-height:240px;object-fit:contain;";
-            dImg.onerror = () => { dImgWrap.style.display="none"; };
-            dImgWrap.appendChild(dImg);
-            dBody.appendChild(dImgWrap);
-            // Only probe PNGs — JPEGs never carry workflow metadata
-            rpGetWfBtn.style.display = "block";
-            _setGetWfBtn(false, null);
-            if (!item.isPng) {
-              // Not a PNG — no probe needed, leave button dim
-            } else if (_wfProbeCache.has(item.imageUrl)) {
-              // Use cached result instantly
-              if (_wfProbeCache.get(item.imageUrl)) _setGetWfBtn(true, item.imageUrl);
-            } else {
-              rpGetWfBtn.textContent = "\u21af Checking\u2026";
-              rpGetWfBtn.style.color = "#4e5c6e";
-              rpGetWfBtn._probeUrl = item.imageUrl;
-              const _ac = _wfProbeStart();
-              api.fetchApi("/epe/prompts/extract-workflow", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ imageUrl: item.imageUrl }),
-                signal: _ac ? _ac.signal : undefined,
-              }).then(r => r.json()).then(d => {
-                // Cache only a definitive answer — an {error:…} body from a
-                // transient upstream hiccup is not "this PNG has no
-                // workflow", and caching it made the workflow permanently
-                // unloadable for the life of the node.
-                if (d && !d.error) _wfProbeSet(item.imageUrl, !!d.hasWorkflow);
-                // A slow probe must not arm the shared button for whatever
-                // image is on screen NOW — only for the one it probed.
-                if (rpGetWfBtn._probeUrl !== item.imageUrl) return;
-                if (d && d.hasWorkflow) {
-                  _setGetWfBtn(true, item.imageUrl);
-                } else {
-                  _setGetWfBtn(false, null);
-                }
-              }).catch(() => {
-                if (rpGetWfBtn._probeUrl === item.imageUrl) _setGetWfBtn(false, null);
-              }).finally(() => { _wfProbeDone(_ac); });
-            }
-          } else {
-            _setGetWfBtn(false, null);
-          }
-
-          // Metadata chips
-          const metaFields = [
-            item.steps   ? "Steps: "+item.steps   : null,
-            item.cfg     ? "CFG: "+item.cfg        : null,
-            item.sampler ? item.sampler            : null,
-            item.seed    ? "Seed: "+item.seed      : null,
-          ].filter(Boolean);
-          if (metaFields.length) {
-            const metaRow = document.createElement("div");
-            metaRow.style.cssText = "display:flex;flex-wrap:wrap;gap:3px;";
-            metaFields.forEach(label => {
-              const chip = document.createElement("span");
-              chip.textContent = label;
-              chip.style.cssText =
-                "font-size:8px;color:#4e5c6e;background:#10151d;border:1px solid #1c2431;" +
-                "border-radius:2px;padding:2px 5px;white-space:nowrap;";
-              metaRow.appendChild(chip);
-            });
-            dBody.appendChild(metaRow);
-          }
-
-          // Prompt label
-          const pLabel = document.createElement("div");
-          pLabel.style.cssText = "font-size:9px;color:#31415a;font-weight:600;text-transform:uppercase;letter-spacing:.4px;flex-shrink:0;";
-          pLabel.textContent = "Prompt";
-          dBody.appendChild(pLabel);
-
-          // Prompt textarea — collapsed read-only, click to expand+edit
-          const LINE_H = 10 * 1.5;
-          const PADDING_V = 10;
-          const COLLAPSED_H = Math.round(LINE_H * 3 + PADDING_V) + "px";
-          const _taROCSS =
-            "width:100%;box-sizing:border-box;background:#0e1319;border:1px solid #24303f;" +
-            "border-radius:3px;color:#aab8c8;font-size:10px;line-height:1.5;padding:5px 7px;" +
-            "resize:none;height:"+COLLAPSED_H+";overflow-y:auto;font-family:inherit;outline:none;cursor:pointer;";
-          const _taEditCSS =
-            "width:100%;box-sizing:border-box;background:#0e1319;border:1px solid #4e5c6e;" +
-            "border-radius:3px;color:#d4dfea;font-size:10px;line-height:1.5;padding:5px 7px;" +
-            "resize:vertical;min-height:90px;max-height:300px;overflow-y:auto;font-family:inherit;outline:none;cursor:text;padding-bottom:12px;margin-bottom:8px;";
-
-          const civTA = document.createElement("textarea");
-          civTA.style.cssText = _taROCSS;
-          civTA.value = cleaned;
-          civTA.readOnly = true;
-
-          const _civCollapseTA = () => { civTA.style.cssText=_taROCSS; civTA.readOnly=true; };
-          const _civExpandTA   = () => { civTA.style.cssText=_taEditCSS; civTA.readOnly=false; civTA.focus(); };
-          civTA.onclick = (ev) => { ev.stopPropagation(); if(civTA.readOnly) _civExpandTA(); };
-          const _civOutside = (ev) => { if(!dBody.contains(ev.target)) _civCollapseTA(); };
-          document.addEventListener("mousedown", _civOutside, true);
-          civDetail._cleanup = () => document.removeEventListener("mousedown", _civOutside, true);
-
-          dBody.appendChild(_mkFontSizerWrap(civTA, 10));
-
-          // Token count span
-          const civCharSpan = document.createElement("span");
-          civCharSpan.style.cssText = "font-size:9px;color:#4e5c6e;flex-shrink:0;";
-          civCharSpan.textContent = countTokens(cleaned) + " tokens";
-
-          // Row 1: Save as New | Snippets | Enhance
-          const civRow1 = document.createElement("div");
-          civRow1.style.cssText = "display:flex;gap:4px;flex-wrap:wrap;flex-shrink:0;";
-
-          const civSaveNewBtn = _mkBtn("Save as New", "Save to Favorites", "rgba(109,184,232,0.8)");
-          civSaveNewBtn.onclick = (ev) => { ev.stopPropagation(); const _civSel = civTA.value.slice(civTA.selectionStart, civTA.selectionEnd).trim(); _libAddEntry("favorites", _civSel || civTA.value.trim() || cleaned); };
-
-          const civSnipBtn = _mkBtn("Snippets", "Save to Snippets");
-          civSnipBtn.onclick = (ev) => { ev.stopPropagation(); const _civSel = civTA.value.slice(civTA.selectionStart, civTA.selectionEnd).trim(); _libAddEntry("snippets", _civSel || civTA.value.trim() || cleaned); };
-
-          const civEnhBtn = _mkBtn("Enhance", "Run AI enhance on this prompt", "rgba(100,160,255,0.7)");
-          civEnhBtn.onclick = (ev) => {
-            ev.stopPropagation();
-            // Handed over, not written in first — see runAiAction's
-            // sourceText note. Writing textEl here persisted the remote text
-            // as epe_prompt and made Discard restore it instead of the
-            // user's own prompt.
-            runAiAction("expand", { sourceText: civTA.value.trim() || cleaned });
-          };
-
-          civRow1.appendChild(civSaveNewBtn);
-          civRow1.appendChild(civSnipBtn);
-          civRow1.appendChild(civEnhBtn);
-
-          // Row 2: Variations | Use + token count right
-          const civRow2 = document.createElement("div");
-          civRow2.style.cssText = "display:flex;align-items:center;gap:4px;flex-shrink:0;";
-
-          const civVarBtn = _mkBtn("Variations", "Run AI variations on this prompt", "rgba(140,200,240,0.7)");
-          civVarBtn.onclick = (ev) => {
-            ev.stopPropagation();
-            runAiAction("variations", { sourceText: civTA.value.trim() || cleaned });
-          };
-
-          const civUseBtn = _mkBtn("Use", "Send to main prompt editor", "rgba(109,184,232,0.8)");
-          civUseBtn.onclick = (ev) => {
-            ev.stopPropagation();
-            const t = civTA.value.trim()||cleaned;
-            // A review open here meant this text was written INTO the review:
-            // updateTokenBadge and _epePersistPrompt both hard-return while
-            // _reviewMode is set, so nothing persisted, Discard then restored
-            // _originalPrompt over it, and the _epePushUndo below pushed the
-            // UN-ACCEPTED AI result onto the undo stack — from where one
-            // Ctrl+Z put it into node.properties and sent it to the sampler.
-            // In "variations" mode textEl is display:none, so Use showed
-            // nothing at all. _setRpTab carries this guard, but reaching a
-            // card does not go through _setRpTab when the panel is already
-            // on this tab.
-            if (_reviewMode) _autoDiscardReview("Prompt used — result discarded");
-            if (textEl._epePushUndo) textEl._epePushUndo();
-            textEl.value = t; updateTokenBadge(t);
-            textEl.dispatchEvent(new Event("input"));
-            hideAiPanel();
-          };
-
-          civRow2.appendChild(civVarBtn);
-          civRow2.appendChild(civUseBtn);
-          civRow2.appendChild(civCharSpan);
-
-          dBody.appendChild(civRow1);
-          dBody.appendChild(civRow2);
-
-          // ── New Prompt from Image ────────────────────────────────────────
-          const civDivider = document.createElement("div");
-          civDivider.style.cssText = "border-top:1px solid #161d28;margin:2px 0;flex-shrink:0;";
-          dBody.appendChild(civDivider);
-
-          const civImgPromptBtn = _mkBtn("\uD83D\uDDBC Image to Prompt",
-            "Send this image to Ollama (qwen3.5 vision model) to generate a prompt",
-            "rgba(109,184,232,0.8)");
-          civImgPromptBtn.style.width = "100%"; civImgPromptBtn.style.flexShrink = "0";
-          civImgPromptBtn.onclick = async (ev) => {
-            ev.stopPropagation();
-            const isVideo = item.mediaType === "video" && item.videoUrl;
-            if (!isVideo && !item.imageUrl) return;
-            _epeTakeAiSlot();
-            _syncVisionStyleBridge();
-            await _epeOllamaVision.run(
-              isVideo ? "video-frame" : "image-url",
-              isVideo ? item.videoUrl : item.imageUrl,
-              showAiPanel, hideAiPanel,
-              (prompt) => { if (textEl) { textEl.value = prompt; updateTokenBadge(prompt); } },
-              {
-                onFavorites: (t) => { _libAddEntry("favorites", t); },
-                onSnippets:  (t) => { _libAddEntry("snippets", t); },
-              }
-            );
-          };
-          dBody.appendChild(civImgPromptBtn);
-
-          if (item.mediaType === "video" && item.videoUrl) {
-            const civVidPromptBtn = _mkBtn("\uD83C\uDFAC Video to Prompt",
-              "Send this video to Ollama (qwen3.5 vision model) to generate a prompt",
-              "rgba(160,120,232,0.8)");
-            civVidPromptBtn.style.width = "100%"; civVidPromptBtn.style.flexShrink = "0";
-            civVidPromptBtn.onclick = async (ev) => {
-              ev.stopPropagation();
-              _epeTakeAiSlot();
-              _syncVisionStyleBridge();
-              await _epeOllamaVision.run("video", item.videoUrl, showAiPanel, hideAiPanel, (prompt) => {
-                if (textEl) { textEl.value = prompt; updateTokenBadge(prompt); }
-              }, {
-                onFavorites: (t) => { _libAddEntry("favorites", t); },
-                onSnippets:  (t) => { _libAddEntry("snippets", t); },
-              });
-            };
-            dBody.appendChild(civVidPromptBtn);
-          }
-
-          civDetail.appendChild(dBody);
-        };
-
-        // ── Detail panel (hidden, slides over list) ──────────────────────
-
-
-        // ── Build a Civitai card ─────────────────────────────────────────
-        // Shared booru result-card builder. cfg carries per-source behavior:
-        //   video   : allow <video> thumbnails (civitai yes, genur no)
-        //   preview : (item, cleaned) => string  — the two-line preview text
-        //   previewStyle : extra css appended to the preview element
-        //   requireClean : if true, return null when clean() yields nothing
-        //   onClick : (item) => void
-        const _mkBooruCard = (item, cfg) => {
-          const cleaned = cfg.clean ? cfg.clean(item.prompt || "") : (item.prompt || "");
-          if (cfg.requireClean && !cleaned) return null;
-          const card = document.createElement("div");
-          card.style.cssText =
-            "background:#141a24;border:1px solid #1c2431;border-radius:5px;" +
-            "overflow:hidden;cursor:pointer;transition:border-color .15s,transform .1s;" +
-            "display:flex;flex-direction:column;flex-shrink:0;margin-bottom:6px;";
-          card.onmouseenter = () => { card.style.borderColor = "rgba(140,200,240,0.45)"; card.style.transform = "translateY(-1px)"; };
-          card.onmouseleave = () => { card.style.borderColor = "#1c2431"; card.style.transform = ""; };
-
-          if (cfg.video && item.mediaType === "video" && item.videoUrl) {
-            const vidWrap = document.createElement("div");
-            vidWrap.style.cssText = "width:100%;height:130px;background:#0b0f15;overflow:hidden;flex-shrink:0;position:relative;";
-            const vid = document.createElement("video");
-            vid.src = item.videoUrl; vid.muted = true; vid.loop = true; vid.playsInline = true;
-            vid.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
-            vid.onerror = () => { vidWrap.style.height = "32px"; vidWrap.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:9px;color:#24303f;">No preview</div>'; };
-            vidWrap.onmouseenter = () => vid.play().catch(() => {});
-            vidWrap.onmouseleave = () => { vid.pause(); vid.currentTime = 0; };
-            const badge = document.createElement("div");
-            badge.style.cssText = "position:absolute;bottom:4px;left:4px;background:rgba(0,0,0,0.65);color:#6db8e8;font-size:8px;font-weight:600;padding:1px 5px;border-radius:2px;pointer-events:none;";
-            badge.textContent = "VIDEO";
-            vidWrap.appendChild(vid); vidWrap.appendChild(badge);
-            card.appendChild(vidWrap);
-          } else if (item.imageUrl) {
-            const imgWrap = document.createElement("div");
-            imgWrap.style.cssText = "width:100%;height:130px;background:#0b0f15;overflow:hidden;flex-shrink:0;";
-            const img = document.createElement("img");
-            img.src = item.imageUrl;
-            img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
-            img.onerror = () => { imgWrap.style.height = "32px"; imgWrap.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:9px;color:#24303f;">No image</div>'; };
-            imgWrap.appendChild(img);
-            card.appendChild(imgWrap);
-          }
-
-          const info = document.createElement("div");
-          info.style.cssText = "padding:5px 8px 6px;";
-          const nameEl = document.createElement("div");
-          nameEl.style.cssText = "font-size:9px;color:#6a7a8d;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:3px;";
-          nameEl.textContent = item.name || "Untitled";
-          nameEl.title = item.name || "";
-          const previewEl = document.createElement("div");
-          previewEl.style.cssText =
-            "font-size:9px;color:#4e5c6e;line-height:1.45;" + (cfg.previewStyle || "") +
-            "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;";
-          previewEl.textContent = cfg.preview ? cfg.preview(item, cleaned) : cleaned;
-          info.appendChild(nameEl); info.appendChild(previewEl);
-          card.appendChild(info);
-          card.onclick = () => cfg.onClick(item);
-          return card;
-        };
-
-        const _mkCivCard = (item) => _mkBooruCard(item, {
-          video: true, requireClean: true,
-          // Limited: this is the two-line card preview, not the detail panel.
-          clean: (p) => _civCleanPrompt(p, _CIV_PREVIEW_CHARS),
-          onClick: _showCivDetail,
-        });
-
-        // ══ Shared booru search engine ══════════════════════════════════════
-        // One implementation of the search/paginate/infinite-scroll machinery
-        // used by all three prompt browsers. Per-source specifics arrive via cfg:
-        //   state       : { query, page, loading, exhausted, results, ... }
-        //   list/status/spinner/searchInput/searchBtn : DOM handles
-        //   endpoint    : API route          errLabel : error message prefix
-        //   body(q,page): request payload    filter(items): pre-append filter
-        //   mapItem(raw): normalize an API item for the card builder
-        //   mkCard(item): card builder (from _mkBooruCard wrappers)
-        // Returns { doSearch, loadMore, sentinel, observer } — aliased per
-        // source so existing references (filter chips, media-type resets,
-        // dispose) keep working unchanged.
-        const _mkBooruEngine = (cfg) => {
-          const sentinel = document.createElement("div");
-          sentinel.style.cssText = "height:1px;flex-shrink:0;";
-          cfg.list.appendChild(sentinel);
-
-          // One controller per panel, so dispose has something to abort. With
-          // none, a page still in flight when the node was destroyed came back
-          // and built its cards into a detached list — every one of them
-          // firing a real image request — while holding the whole editor
-          // closure alive until it settled.
-          cfg.state.abort = null;
-          const fetchPage = async (page) => {
-            const q = (cfg.state.query || "").trim();
-            if (!q && !cfg.allowEmpty) return null;
-            try { if (cfg.state.abort) cfg.state.abort.abort(); } catch (_e) {}
-            const _ctl = (typeof AbortController !== "undefined") ? new AbortController() : null;
-            cfg.state.abort = _ctl;
-            const resp = await api.fetchApi(cfg.endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(cfg.body(q, page)),
-              signal: _ctl ? _ctl.signal : undefined,
-            });
-            if (!resp.ok) throw new Error(cfg.errLabel + " " + resp.status);
-            return resp.json();
-          };
-
-          // Returns the items that actually landed. cfg.filter can pass an
-          // item that mkCard then rejects (requireClean: a prompt that is
-          // nothing but LoRA tags cleans to empty), so "the filter kept some"
-          // was not the same as "the list grew" — and when nothing grew, the
-          // observer had no intersection change to fire on and the list
-          // stalled mid-catalogue with no message and no control.
-          const appendItems = (items) => {
-            const landed = [];
-            items.forEach(raw => {
-              // Per item, because both halves reach into upstream shape:
-              // cfg.mapItem indexes the raw object and cfg.mkCard runs the
-              // prompt through _civCleanPrompt. One malformed entry used to
-              // throw out of this loop to loadMore's catch, which discarded
-              // EVERY result on the page and burned a failure strike — two
-              // such pages stop the browser for the session.
-              let card = null;
-              try { card = cfg.mkCard(cfg.mapItem(raw)); } catch (_e) { card = null; }
-              if (card) { cfg.list.insertBefore(card, sentinel); landed.push(raw); }
-            });
-            return landed;
-          };
-
-          // cfg.filter reaches straight into each element (`i.prompt`), so a
-          // null or a primitive in the list threw before any of the per-item
-          // guarding above could help. A non-list `items` did the same.
-          // One page is rendered in a single synchronous pass — appendItems
-          // builds a DOM card per item with no yield — and BOORU_MAX_RESULTS
-          // bounds only the ACCUMULATED list, checked BEFORE the fetch. So the
-          // page itself was unbounded: measured, a stubbed page of 20,000
-          // items froze the tab for 5.6 s and the cap noticed on the next
-          // load. Bounded here, where the items enter, so appendItems, the
-          // results array and the card DOM all inherit it.
-          const BOORU_MAX_PAGE_ITEMS = 200;
-
-          const usableItems = (rawItems) => {
-            if (!Array.isArray(rawItems)) {
-              if (rawItems != null)
-                console.warn("[EPE] " + cfg.errLabel + ": upstream 'items' was not a list");
-              return [];
-            }
-            if (rawItems.length > BOORU_MAX_PAGE_ITEMS) {
-              console.warn("[EPE] " + cfg.errLabel + ": upstream page had " +
-                           rawItems.length + " items — using the first " +
-                           BOORU_MAX_PAGE_ITEMS);
-              rawItems = rawItems.slice(0, BOORU_MAX_PAGE_ITEMS);
-            }
-            const objs = rawItems.filter(i => i && typeof i === "object");
-            let out;
-            try { out = cfg.filter(objs); } catch (_e) { out = objs; }
-            return Array.isArray(out) ? out : [];
-          };
-
-          // Scrolling was unbounded: the results array, the DOM cards, and
-          // every decoded image or video stayed resident for the node's
-          // lifetime, so a long scroll is a memory leak with a scrollbar.
-          // The cap is stated in the panel rather than the list just stopping.
-          const BOORU_MAX_RESULTS = 600;
-
-          const loadMore = async () => {
-            if (cfg.state.loading || cfg.state.exhausted) return;
-            if ((cfg.state.results || []).length >= BOORU_MAX_RESULTS) {
-              cfg.state.exhausted = true;
-              cfg.status.textContent =
-                "Showing the first " + BOORU_MAX_RESULTS +
-                " — narrow the search to see different results.";
-              cfg.status.style.display = "block";
-              return;
-            }
-            cfg.state.loading = true;
-            cfg.spinner.style.display = "block";
-            // Which search this belongs to, and which load. A stale page used to
-            // append into the list a newer search had just cleared.
-            const gen = (cfg.state.gen = cfg.state.gen || 0);
-            const myRun = (cfg.state.run = (cfg.state.run || 0) + 1);
-            let failed = false, skipToNext = false;
-            try {
-              const data = await fetchPage(cfg.state.page);
-              // Superseded by a newer search on this same panel. Unlike the
-              // workflow pane, this counter is per panel, so a newer search is
-              // always already running — there is no blank pane to rescue and
-              // nothing to say to the user.
-              if (gen !== cfg.state.gen) return;
-              if (!data || data.error) {
-                // An upstream hiccup is not an empty catalogue, and it is the
-                // common failure shape. Two strikes, like the workflow pane.
-                failed = true;
-                cfg.state.fails = (cfg.state.fails || 0) + 1;
-                if (cfg.state.fails >= 2) cfg.state.exhausted = true;
-                cfg.status.textContent = (data?.error || "No results found.")
-                  + (cfg.state.fails < 2 ? " — click to retry" : "");
-                cfg.status.style.display = "block";
-              } else {
-                const hasMore = data.metadata?.hasMore ?? false;
-                // Cursor-paged sources hand back the next cursor; offset-paged
-                // ones leave it undefined and this stays null.
-                // Loop protection: if the server hands us back the SAME cursor
-                // we just used, mark exhausted — see _wfAdvanceCursor for the
-                // full note. Do this before overwriting the cursor. Also
-                // treat an empty-string cursor as end-of-list (some cursor
-                // APIs signal end that way rather than omitting the field).
-                // MATCHES the wf variant: on the empty-string end signal,
-                // PRESERVE the previous cursor so a retry click (which
-                // resets `exhausted` but not `nextCursor`) does not send
-                // `cursor: ""` and re-fetch page 1's items.
-                const _prevCursor = cfg.state.nextCursor;
-                const _newCursor  = data.metadata?.nextCursor ?? null;
-                if (typeof _newCursor === "string" && _newCursor === ""
-                    && (_prevCursor || cfg.state.results.length > 0)) {
-                  cfg.state.exhausted = true;
-                  // KEEP _prevCursor on cfg.state.nextCursor — do not overwrite.
-                } else if (_newCursor && _newCursor === _prevCursor && cfg.state.results.length > 0) {
-                  cfg.state.exhausted = true;
-                  cfg.state.nextCursor = _newCursor;
-                } else {
-                  cfg.state.nextCursor = _newCursor;
-                }
-                let usable = usableItems(data.items);
-                const landed = usable.length > 0 ? appendItems(usable) : [];
-                const _added = landed.length;
-                if (_added > 0) {
-                  // A loop, not push(...landed). The spread passes ONE
-                  // ARGUMENT PER ELEMENT, so a large enough upstream page
-                  // throws "RangeError: Maximum call stack size exceeded"
-                  // here — after the cards were already built and inserted.
-                  for (let _i = 0; _i < landed.length; _i++) cfg.state.results.push(landed[_i]);
-                  cfg.state.fails = 0;
-                  cfg.state.empties = 0;
-                } else {
-                  // Nothing reached the list, whatever the filter thought.
-                  usable = [];
-                }
-                cfg.state.page++;
-                if (!hasMore) {
-                  cfg.state.exhausted = true;
-                  if (cfg.state.results.length === 0) {
-                    cfg.status.textContent = "No results found.";
-                    cfg.status.style.display = "block";
-                  } else {
-                    const endMsg = document.createElement("div");
-                    endMsg.style.cssText = "color:#24303f;font-size:9px;text-align:center;padding:8px;";
-                    endMsg.textContent = "\u2014 end of results \u2014";
-                    cfg.list.appendChild(endMsg);
-                  }
-                } else if (usable.length === 0) {
-                  // A whole page filtered out. Nothing was inserted before the
-                  // sentinel, so its intersection state never changes and the
-                  // observer will NOT fire again — the old comment claiming it
-                  // would is why the list silently stopped here. Fetch the next
-                  // page directly, bounded so a filtered tail still terminates.
-                  cfg.state.empties = (cfg.state.empties || 0) + 1;
-                  if (cfg.state.empties < 5) {
-                    skipToNext = true;
-                  } else {
-                    cfg.state.exhausted = true;
-                    cfg.status.textContent = "Nothing usable on this stretch — click to keep looking.";
-                    cfg.status.style.display = "block";
-                    failed = true;   // a bound, not an end: do not treat as final
-                  }
-                }
-              }
-            } catch(err) {
-              if (gen !== cfg.state.gen) return;
-              failed = true;
-              cfg.state.fails = (cfg.state.fails || 0) + 1;
-              if (cfg.state.fails >= 2) cfg.state.exhausted = true;
-              cfg.status.textContent = "Error: " + (err.message || "Failed to fetch")
-                + (cfg.state.fails < 2 ? " — click to retry" : "");
-              cfg.status.style.display = "block";
-            } finally {
-              // Only the latest load may hand the flag back. A superseded run
-              // releasing it let the observer start a second fetch of a cursor
-              // the live run was already using.
-              // Both gated on ownership. A superseded run hiding the spinner
-              // made the list look idle while the live run was still fetching.
-              if (myRun === cfg.state.run) {
-                cfg.state.loading = false;
-                cfg.spinner.style.display = "none";
-              }
-            }
-            if (skipToNext && gen === cfg.state.gen) return loadMore();
-          };
-
-          // The message itself is the retry control. On a failure that leaves
-          // the list empty nothing is inserted before the sentinel, so there is
-          // no scroll that can bring the observer back.
-          cfg.status.style.cursor = "pointer";
-          cfg.status.title = "Click to try again";
-          cfg.status.onclick = () => {
-            if (cfg.state.loading) return;
-            cfg.state.exhausted = false;
-            cfg.state.fails = 0;
-            cfg.state.empties = 0;
-            cfg.status.style.display = "none";
-            loadMore();
-          };
-
-          const observer = new IntersectionObserver((entries) => {
-            if (entries[0].isIntersecting && !cfg.state.loading && !cfg.state.exhausted) {
-              loadMore();
-            }
-          }, { root: cfg.list, threshold: 0.1 });
-          observer.observe(sentinel);
-
-          const doSearch = () => {
-            const q = cfg.searchInput.value.trim();
-            if (!q && !cfg.allowEmpty) return;
-            // A new search always exits the detail view back to results.
-            if (cfg.detail) {
-              try { cfg.detail._cleanup && cfg.detail._cleanup(); cfg.detail._cleanup = null; } catch (_e) {}
-              try { if (cfg.detail._activeVid) { _epeReleaseVideosIn(cfg.detail._activeVid); cfg.detail._activeVid = null; } } catch (_e) {}
-              // Same reason as the civ/genur Back button handlers: leaving
-              // rpGetWfBtn armed after a detail exit would let a click load
-              // a workflow for an image no longer on screen.
-              try { _setGetWfBtn(false, null); } catch (_e) {}
-              cfg.detail.style.display = "none";
-            }
-            if (cfg.list) cfg.list.style.display = "";
-            cfg.state.gen      = (cfg.state.gen || 0) + 1;   // drop stale pages
-            cfg.state.fails    = 0;
-            cfg.state.empties  = 0;
-            cfg.state.query    = q;
-            cfg.state.page     = 1;
-            cfg.state.nextCursor = null;
-            cfg.state.loading  = false;
-            cfg.state.exhausted= false;
-            cfg.state.results  = [];
-            // Release any <video> src attrs before shedding the cards —
-            // removeChild alone does not stop the browser from holding the
-            // media resource. See _epeReleaseVideosIn.
-            _epeReleaseVideosIn(cfg.list);
-            while (cfg.list.lastChild) cfg.list.removeChild(cfg.list.lastChild);
-            // Sentinel first, THEN the status: cards are inserted before the
-            // sentinel, so appending the status first pinned the retry message
-            // above every card. A failure five pages down then showed nothing
-            // where the user was looking — the spinner just stopped. The
-            // workflow pane already orders it this way.
-            cfg.list.appendChild(sentinel);
-            cfg.list.appendChild(cfg.status);
-            cfg.status.style.display = "none";
-            // Defer so the IntersectionObserver doesn't fire a duplicate load
-            // while the sentinel is momentarily visible at top of an empty list
-            requestAnimationFrame(() => loadMore());
-          };
-          cfg.searchBtn.onclick = doSearch;
-          cfg.searchInput.onkeydown = (ev) => { if (ev.key === "Enter") doSearch(); };
-
-          return { doSearch, loadMore, sentinel, observer };
-        };
-
-        const _civEngine = _mkBooruEngine({
-          state: _civState, list: civList, status: civStatus, spinner: civSpinner, detail: civDetail,
-          searchInput: civSearchInput, searchBtn: civSearchBtn,
-          endpoint: "/epe/prompts/search", errLabel: "Prompt search error",
-          allowEmpty: true,   // empty query = browse the featured-style feed
-          body: (q, page) => ({
-            query: q, sort: _civState.sort, period: _civState.period,
-            baseModels: _civState.baseModels,
-            nsfw: false, page, mediaType: _rpMediaType,
-            cursor: _civState.nextCursor,
-          }),
-          filter: (items) => items.filter(i => i.prompt),
-          mapItem: (item) => ({
-            id:        item.id,
-            name:      item.name      || "",
-            prompt:    item.prompt    || "",
-            imageUrl:  item.imageUrl  || "",
-            videoUrl:  item.videoUrl  || "",
-            mediaType: item.mediaType || "image",
-            isPng:     item.isPng     || false,
-            steps:     item.steps     || "",
-            cfg:       item.cfg       || "",
-            sampler:   item.sampler   || "",
-            seed:      item.seed      || "",
-          }),
-          mkCard: _mkCivCard,
-        });
-        const _civDoSearch  = _civEngine.doSearch;
-        const _civLoadMore  = _civEngine.loadMore;
-        const civSentinel   = _civEngine.sentinel;
-        const _civScrollObs = _civEngine.observer;
-
-        // ══════════════════════════════════════════════════════════════════
-        // GENUR.ART BROWSER
-        // ══════════════════════════════════════════════════════════════════
-
-        const _genurState = { query:"", page:1, loading:false, exhausted:false, results:[], sort:"popular", baseModels:[] };
-
-        const rpGenurPanel = document.createElement("div");
-        rpGenurPanel.style.cssText = "flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0;";
-
-        const genurFilterBar = document.createElement("div");
-        genurFilterBar.style.cssText =
-          "flex-shrink:0;padding:5px 6px;border-bottom:1px solid #1c2431;" +
-          "display:flex;flex-direction:column;gap:4px;background:#12171f;";
-
-        const genurCallout = document.createElement("div");
-        genurCallout.style.cssText =
-          "display:flex;align-items:center;gap:5px;padding:4px 6px;" +
-          "background:rgba(100,160,255,0.07);border:1px solid rgba(100,160,255,0.15);" +
-          "border-radius:3px;margin-bottom:1px;";
-        const genurCalloutIcon = document.createElement("span");
-        genurCalloutIcon.textContent = "\uD83D\uDD0D";
-        genurCalloutIcon.style.cssText = "font-size:10px;flex-shrink:0;";
-        const genurCalloutText = document.createElement("span");
-        genurCalloutText.textContent = "Browse Genur.art images, or type to search \u2014 use any prompt as inspiration";
-        genurCalloutText.style.cssText = "font-size:9px;color:rgba(100,160,255,0.7);line-height:1.4;";
-        genurCallout.appendChild(genurCalloutIcon);
-        genurCallout.appendChild(genurCalloutText);
-        genurFilterBar.appendChild(genurCallout);
-
-        const genurSearchRow = document.createElement("div");
-        genurSearchRow.style.cssText = "display:flex;gap:4px;";
-        const genurSearchInput = document.createElement("input");
-        genurSearchInput.type = "text";
-        genurSearchInput.placeholder = "Search, or leave empty to browse\u2026";
-        genurSearchInput.value = "";
-        genurSearchInput.style.cssText =
-          "flex:1;background:#0b0f15;border:1px solid #1c2431;border-radius:3px;" +
-          "color:#c2cddb;font-size:10px;padding:3px 7px;outline:none;font-family:inherit;";
-        genurSearchInput.onfocus = () => { genurSearchInput.style.borderColor="#28364a"; };
-        genurSearchInput.onblur  = () => { genurSearchInput.style.borderColor="#1c2431"; };
-        const genurSearchBtn = document.createElement("button");
-        genurSearchBtn.textContent = "Search";
-        genurSearchBtn.style.cssText =
-          "background:#161d28;border:1px solid #202a38;border-radius:3px;" +
-          "color:#7a8a9c;font-size:9px;padding:2px 8px;cursor:pointer;font-family:inherit;" +
-          "white-space:nowrap;transition:color .1s,background .1s;";
-        genurSearchBtn.onmouseenter = () => { genurSearchBtn.style.background="#202a38"; genurSearchBtn.style.color="#c2cddb"; };
-        genurSearchBtn.onmouseleave = () => { genurSearchBtn.style.background="#161d28"; genurSearchBtn.style.color="#7a8a9c"; };
-        genurSearchRow.appendChild(genurSearchInput);
-        genurSearchRow.appendChild(genurSearchBtn);
-        genurFilterBar.appendChild(genurSearchRow);
-
-        // Sort chips
-        const genurSortRow = document.createElement("div");
-        genurSortRow.style.cssText = "display:flex;gap:3px;flex-wrap:wrap;";
-        const _mkGenurSortChip = (label, value) => {
-          const c = document.createElement("button");
-          c.textContent = label;
-          c._on = (_genurState.sort === value);
-          const _applyStyle = () => {
-            c.style.cssText =
-              "font-size:11px;padding:2px 7px;border-radius:2px;cursor:pointer;" +
-              "font-family:inherit;transition:color .1s,background .1s,border-color .1s;" +
-              (c._on
-                ? "background:#202a38;border:1px solid #4e5c6e;color:#c2cddb;"
-                : "background:#12171f;border:1px solid #1c2431;color:#4e5c6e;");
-          };
-          _applyStyle();
-          c.onmouseenter = () => { if(!c._on) { c.style.color="#7a8a9c"; c.style.borderColor="#28364a"; } };
-          c.onmouseleave = () => { if(!c._on) { c.style.color="#4e5c6e"; c.style.borderColor="#1c2431"; } };
-          c._setOn = (on) => { c._on = on; _applyStyle(); };
-          c.onclick = () => {
-            genurSortRow.querySelectorAll("button").forEach(b => b._setOn && b._setOn(false));
-            c._setOn(true);
-            _genurState.sort = value;
-            _genurDoSearch();
-          };
-          return c;
-        };
-        [["Most Popular","popular"],["Newest","newest"],["Oldest","oldest"],["Most Relevant","relevant"]].forEach(([label,val]) => {
-          genurSortRow.appendChild(_mkGenurSortChip(label, val));
-        });
-
-        // Model dropdown — Genur uses the same base-model names as Civitai, but
-        // its API only filters by ONE model at a time, so this is single-select.
-        const genurModelsBtn = document.createElement("button");
-        genurModelsBtn.style.cssText =
-          "font-size:11px;padding:2px 7px;border-radius:2px;cursor:pointer;margin-left:6px;" +
-          "font-family:inherit;background:#12171f;border:1px solid #1c2431;color:#7a8a9c;" +
-          "transition:color .1s,background .1s,border-color .1s;white-space:nowrap;";
-        const _genurUpdModelsBtn = () => {
-          const sel = _genurState.baseModels[0];
-          genurModelsBtn.textContent = (sel ? sel : "Model") + " ▾";
-          genurModelsBtn.style.color       = sel ? "#c2e2f8" : "#7a8a9c";
-          genurModelsBtn.style.borderColor = sel ? "#4e5c6e" : "#1c2431";
-          genurModelsBtn.style.background  = sel ? "#202a38" : "#12171f";
-        };
-        _genurUpdModelsBtn();
-        genurSortRow.appendChild(genurModelsBtn);
-
-        const genurModelsPanel = document.createElement("div");
-        genurModelsPanel.style.cssText =
-          "display:none;flex-wrap:wrap;gap:3px;padding:5px;margin-top:1px;" +
-          "max-height:150px;overflow-y:auto;background:#0d1119;border:1px solid #1c2431;border-radius:3px;";
-        const _mkGenurModelChip = (name) => {
-          const c = document.createElement("button");
-          c.textContent = name;
-          const _sel = () => _genurState.baseModels[0] === name;
-          const _style = () => {
-            c.style.cssText =
-              "font-size:10px;padding:2px 6px;border-radius:2px;cursor:pointer;font-family:inherit;" +
-              "transition:color .1s,background .1s,border-color .1s;" +
-              (_sel() ? "background:#202a38;border:1px solid #4e5c6e;color:#c2e2f8;"
-                      : "background:#12171f;border:1px solid #1c2431;color:#6a7a8d;");
-          };
-          _style();
-          c.onmouseenter = () => { if(!_sel()){ c.style.color="#a8b6c6"; c.style.borderColor="#28364a"; } };
-          c.onmouseleave = () => { if(!_sel()){ c.style.color="#6a7a8d"; c.style.borderColor="#1c2431"; } };
-          c.onclick = () => {
-            // Single-select: re-clicking the active model clears it.
-            _genurState.baseModels = _sel() ? [] : [name];
-            genurModelsPanel.querySelectorAll("button[data-gm='1']").forEach(b => b._restyle && b._restyle());
-            _genurUpdModelsBtn();
-            _genurDoSearch();
-          };
-          c._restyle = _style;
-          c.dataset.gm = "1";
-          return c;
-        };
-        _CIV_MODELS.forEach(m => genurModelsPanel.appendChild(_mkGenurModelChip(m)));
-        genurModelsBtn.onclick = () => {
-          genurModelsPanel.style.display = (genurModelsPanel.style.display === "none") ? "flex" : "none";
-        };
-
-        genurFilterBar.appendChild(genurSortRow);
-        genurFilterBar.appendChild(genurModelsPanel);
-
-        const genurList = document.createElement("div");
-        genurList.style.cssText =
-          "flex:1;overflow-y:auto;padding:5px 6px 5px 6px;min-height:0;box-sizing:border-box;" +
-          "overflow-x:hidden;";
-
-        const genurStatus = document.createElement("div");
-        genurStatus.style.cssText = "color:#31415a;font-size:10px;text-align:center;padding:16px 10px;line-height:1.8;";
-        genurStatus.innerHTML = "Enter a search term and press<br><em>Enter</em> or <em>Search</em>.";
-        genurList.appendChild(genurStatus);
-
-        const genurSpinner = document.createElement("div");
-        genurSpinner.style.cssText =
-          "color:#31415a;font-size:9px;text-align:center;padding:10px;display:none;flex-shrink:0;";
-        genurSpinner.textContent = "Loading\u2026";
-
-        rpGenurPanel.appendChild(genurFilterBar);
-        rpGenurPanel.appendChild(genurList);
-        rpGenurPanel.appendChild(genurSpinner);
-
-        const genurDetail = document.createElement("div");
-        genurDetail.style.cssText = "display:none;flex:1;flex-direction:column;overflow:hidden;min-height:0;";
-        rpGenurPanel.appendChild(genurDetail);
-
-        const _showGenurDetail = (item) => {
-          if (genurDetail._cleanup) { genurDetail._cleanup(); genurDetail._cleanup = null; }
-          genurDetail.innerHTML = "";
-          genurList.style.display = "none";
-          genurSpinner.style.display = "none";
-          genurDetail.style.display = "flex";
-
-          const cleaned = _civCleanPrompt(item.prompt);
-
-          const dHdr = document.createElement("div");
-          dHdr.style.cssText =
-            "display:flex;align-items:center;gap:6px;padding:6px 8px;" +
-            "border-bottom:1px solid #1c2431;background:#12171f;flex-shrink:0;";
-          const backBtn = document.createElement("button");
-          backBtn.textContent = "\u2190 Back to results";
-          backBtn.style.cssText =
-            "background:#19212d;border:1px solid #31415a;border-radius:3px;" +
-            "color:#aab8c8;font-size:9px;padding:2px 7px;" +
-            "cursor:pointer;font-family:inherit;flex-shrink:0;";
-          backBtn.onmouseenter = () => { backBtn.style.background="#202a38"; backBtn.style.borderColor="#4e5c6e"; backBtn.style.color="#dde6f0"; };
-          backBtn.onmouseleave = () => { backBtn.style.background="#19212d"; backBtn.style.borderColor="#31415a"; backBtn.style.color="#aab8c8"; };
-          backBtn.onclick = () => {
-            if (genurDetail._cleanup) { genurDetail._cleanup(); genurDetail._cleanup = null; }
-            // Also reset the workflow probe button — same reason as the civ
-            // Back path.
-            try { _setGetWfBtn(false, null); } catch (_e) {}
-            genurDetail.style.display = "none";
-            genurList.style.display = "";
-          };
-          const dName = document.createElement("span");
-          dName.textContent = item.name || "Untitled";
-          dName.style.cssText = "font-size:9px;color:#4e5c6e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;";
-          dHdr.appendChild(backBtn);
-          dHdr.appendChild(dName);
-          genurDetail.appendChild(dHdr);
-
-          const dBody = document.createElement("div");
-          dBody.style.cssText = "flex:1;min-height:0;overflow-y:auto;padding:7px 8px;display:flex;flex-direction:column;gap:6px;";
-
-          if (item.imageUrl) {
-            const dImgWrap = document.createElement("div");
-            dImgWrap.style.cssText = "width:100%;background:#0b0f15;border-radius:3px;overflow:hidden;flex-shrink:0;";
-            const dImg = document.createElement("img");
-            dImg.src = item.imageUrl;
-            dImg.style.cssText = "width:100%;display:block;max-height:240px;object-fit:contain;";
-            dImg.onerror = () => { dImgWrap.style.display="none"; };
-            dImgWrap.appendChild(dImg);
-            dBody.appendChild(dImgWrap);
-            rpGetWfBtn.style.display = "block";
-            _setGetWfBtn(false, null);
-            if (!item.isPng) {
-              // Not a PNG — skip probe
-            } else if (_wfProbeCache.has(item.imageUrl)) {
-              if (_wfProbeCache.get(item.imageUrl)) _setGetWfBtn(true, item.imageUrl);
-            } else {
-              rpGetWfBtn.textContent = "\u21af Checking\u2026";
-              rpGetWfBtn.style.color = "#4e5c6e";
-              rpGetWfBtn._probeUrl = item.imageUrl;
-              const _ac = _wfProbeStart();
-              api.fetchApi("/epe/prompts/extract-workflow", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ imageUrl: item.imageUrl }),
-                signal: _ac ? _ac.signal : undefined,
-              }).then(r => r.json()).then(d => {
-                // Cache only a definitive answer — an {error:…} body from a
-                // transient upstream hiccup is not "this PNG has no
-                // workflow", and caching it made the workflow permanently
-                // unloadable for the life of the node.
-                if (d && !d.error) _wfProbeSet(item.imageUrl, !!d.hasWorkflow);
-                if (rpGetWfBtn._probeUrl !== item.imageUrl) return;
-                if (d && d.hasWorkflow) _setGetWfBtn(true, item.imageUrl);
-                else _setGetWfBtn(false, null);
-              }).catch(() => {
-                if (rpGetWfBtn._probeUrl === item.imageUrl) _setGetWfBtn(false, null);
-              }).finally(() => { _wfProbeDone(_ac); });
-            }
-          } else {
-            _setGetWfBtn(false, null);
-          }
-
-          const metaFields = [
-            item.model   ? "Model: "+item.model : null,
-          ].filter(Boolean);
-          if (metaFields.length) {
-            const metaRow = document.createElement("div");
-            metaRow.style.cssText = "display:flex;flex-wrap:wrap;gap:3px;";
-            metaFields.forEach(label => {
-              const chip = document.createElement("span");
-              chip.textContent = label;
-              chip.style.cssText =
-                "font-size:8px;color:#4e5c6e;background:#10151d;border:1px solid #1c2431;" +
-                "border-radius:2px;padding:2px 5px;white-space:nowrap;";
-              metaRow.appendChild(chip);
-            });
-            dBody.appendChild(metaRow);
-          }
-
-          const pLabel = document.createElement("div");
-          pLabel.style.cssText = "font-size:9px;color:#31415a;font-weight:600;text-transform:uppercase;letter-spacing:.4px;flex-shrink:0;";
-          pLabel.textContent = "Prompt";
-          dBody.appendChild(pLabel);
-
-          const LINE_H_G = 10 * 1.5;
-          const PADDING_V_G = 10;
-          const COLLAPSED_H_G = Math.round(LINE_H_G * 3 + PADDING_V_G) + "px";
-          const _taROCSS_G =
-            "width:100%;box-sizing:border-box;background:#0e1319;border:1px solid #24303f;" +
-            "border-radius:3px;color:#aab8c8;font-size:10px;line-height:1.5;padding:5px 7px;" +
-            "resize:none;height:"+COLLAPSED_H_G+";overflow-y:auto;font-family:inherit;outline:none;cursor:pointer;";
-          const _taEditCSS_G =
-            "width:100%;box-sizing:border-box;background:#0e1319;border:1px solid #4e5c6e;" +
-            "border-radius:3px;color:#d4dfea;font-size:10px;line-height:1.5;padding:5px 7px;" +
-            "resize:vertical;min-height:90px;max-height:300px;overflow-y:auto;font-family:inherit;outline:none;cursor:text;padding-bottom:12px;margin-bottom:8px;";
-
-          const genurTA = document.createElement("textarea");
-          genurTA.style.cssText = _taROCSS_G;
-          genurTA.value = cleaned;
-          genurTA.readOnly = true;
-
-          const _genurCollapseTA = () => { genurTA.style.cssText=_taROCSS_G; genurTA.readOnly=true; };
-          const _genurExpandTA   = () => { genurTA.style.cssText=_taEditCSS_G; genurTA.readOnly=false; genurTA.focus(); };
-          genurTA.onclick = (ev) => { ev.stopPropagation(); if(genurTA.readOnly) _genurExpandTA(); };
-          const _genurOutside = (ev) => { if(!dBody.contains(ev.target)) _genurCollapseTA(); };
-          document.addEventListener("mousedown", _genurOutside, true);
-          genurDetail._cleanup = () => document.removeEventListener("mousedown", _genurOutside, true);
-
-          dBody.appendChild(_mkFontSizerWrap(genurTA, 10));
-
-          const genurCharSpan = document.createElement("span");
-          genurCharSpan.style.cssText = "font-size:9px;color:#4e5c6e;flex-shrink:0;";
-          genurCharSpan.textContent = countTokens(cleaned) + " tokens";
-
-          const genurRow1 = document.createElement("div");
-          genurRow1.style.cssText = "display:flex;gap:4px;flex-wrap:wrap;flex-shrink:0;";
-
-          const genurSaveNewBtn = _mkBtn("Save as New", "Save to Favorites", "rgba(109,184,232,0.8)");
-          genurSaveNewBtn.onclick = (ev) => { ev.stopPropagation(); const _sel = genurTA.value.slice(genurTA.selectionStart, genurTA.selectionEnd).trim(); _libAddEntry("favorites", _sel || genurTA.value.trim() || cleaned); };
-
-          const genurSnipBtn = _mkBtn("Snippets", "Save to Snippets");
-          genurSnipBtn.onclick = (ev) => { ev.stopPropagation(); const _sel = genurTA.value.slice(genurTA.selectionStart, genurTA.selectionEnd).trim(); _libAddEntry("snippets", _sel || genurTA.value.trim() || cleaned); };
-
-          const genurEnhBtn = _mkBtn("Enhance", "Run AI enhance on this prompt", "rgba(100,160,255,0.7)");
-          genurEnhBtn.onclick = (ev) => {
-            ev.stopPropagation();
-            // Handed over, not written in first — see runAiAction's sourceText
-            // note. Writing textEl here persisted the remote text as
-            // epe_prompt and made Discard restore it instead of the user's.
-            runAiAction("expand", { sourceText: genurTA.value.trim() || cleaned });
-          };
-
-          genurRow1.appendChild(genurSaveNewBtn);
-          genurRow1.appendChild(genurSnipBtn);
-          genurRow1.appendChild(genurEnhBtn);
-
-          const genurRow2 = document.createElement("div");
-          genurRow2.style.cssText = "display:flex;align-items:center;gap:4px;flex-shrink:0;";
-
-          const genurVarBtn = _mkBtn("Variations", "Run AI variations on this prompt", "rgba(140,200,240,0.7)");
-          genurVarBtn.onclick = (ev) => {
-            ev.stopPropagation();
-            runAiAction("variations", { sourceText: genurTA.value.trim() || cleaned });
-          };
-
-          const genurUseBtn = _mkBtn("Use", "Send to main prompt editor", "rgba(109,184,232,0.8)");
-          genurUseBtn.onclick = (ev) => {
-            ev.stopPropagation();
-            const t = genurTA.value.trim()||cleaned;
-            // Same as the Civitai twin above.
-            if (_reviewMode) _autoDiscardReview("Prompt used — result discarded");
-            if (textEl._epePushUndo) textEl._epePushUndo();
-            textEl.value = t; updateTokenBadge(t);
-            textEl.dispatchEvent(new Event("input"));
-            hideAiPanel();
-          };
-
-          genurRow2.appendChild(genurVarBtn);
-          genurRow2.appendChild(genurUseBtn);
-          genurRow2.appendChild(genurCharSpan);
-
-          dBody.appendChild(genurRow1);
-          dBody.appendChild(genurRow2);
-
-          const genurDivider = document.createElement("div");
-          genurDivider.style.cssText = "border-top:1px solid #161d28;margin:2px 0;flex-shrink:0;";
-          dBody.appendChild(genurDivider);
-
-          const genurImgPromptBtn = _mkBtn("\uD83D\uDDBC Image to Prompt",
-            "Send this image to Ollama (qwen3.5 vision model) to generate a prompt",
-            "rgba(109,184,232,0.8)");
-          genurImgPromptBtn.style.width = "100%"; genurImgPromptBtn.style.flexShrink = "0";
-          genurImgPromptBtn.onclick = async (ev) => {
-            ev.stopPropagation();
-            if (!item.imageUrl) return;
-            _epeTakeAiSlot();
-            _syncVisionStyleBridge();
-            await _epeOllamaVision.run("image-url", item.imageUrl, showAiPanel, hideAiPanel, (prompt) => {
-              if (textEl) { textEl.value = prompt; updateTokenBadge(prompt); }
-            }, {
-              onFavorites: (t) => { _libAddEntry("favorites", t); },
-              onSnippets:  (t) => { _libAddEntry("snippets", t); },
-            });
-          };
-          dBody.appendChild(genurImgPromptBtn);
-
-          genurDetail.appendChild(dBody);
-        };
-
-        const _mkGenurCard = (item) => _mkBooruCard(item, {
-          video: false,
-          clean: (p) => _civCleanPrompt(p || "", _CIV_PREVIEW_CHARS),
-          preview: (it, cleaned) => cleaned || it.prompt || "",
-          onClick: _showGenurDetail,
-        });
-
-        const _genurEngine = _mkBooruEngine({
-          state: _genurState, list: genurList, status: genurStatus, spinner: genurSpinner, detail: genurDetail,
-          searchInput: genurSearchInput, searchBtn: genurSearchBtn,
-          endpoint: "/epe/prompts/search-genur", errLabel: "Genur.art search error",
-          allowEmpty: true,   // empty query = browse the ranked feed
-          body: (q, page) => ({ query: q, page, sort: _genurState.sort, baseModels: _genurState.baseModels }),
-          filter: (items) => items.filter(i => i.prompt),
-          mapItem: (item) => ({
-            id:       item.id,
-            name:     item.name     || "",
-            prompt:   item.prompt   || "",
-            imageUrl: item.imageUrl || "",
-            isPng:    item.isPng    || false,
-            model:    item.model    || "",
-          }),
-          mkCard: _mkGenurCard,
-        });
-        const _genurDoSearch  = _genurEngine.doSearch;
-        const _genurLoadMore  = _genurEngine.loadMore;
-        const genurSentinel   = _genurEngine.sentinel;
-        const _genurScrollObs = _genurEngine.observer;
-
-        // ── Micro action button ──────────────────────────────────────────
         // ── Font sizer helper — wraps any textarea with an always-visible ──
         // ── centered A/size/A bar above it. Faded by default; brightens on ──
         // ── bar hover or textarea focus.                                   ──
@@ -10903,838 +8960,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           return wrap;
         };
 
-        // ══════════════════════════════════════════════════════════════════
-        // WORKFLOW BROWSER PANEL
-        // ══════════════════════════════════════════════════════════════════
-        const rpWorkflowPanel = document.createElement("div");
-        rpWorkflowPanel.style.cssText = "flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0;";
-
-        // ── Filter bar ───────────────────────────────────────────────────
-        const wfFilterBar = document.createElement("div");
-        wfFilterBar.style.cssText =
-          "flex-shrink:0;border-bottom:1px solid #1c2431;padding:6px 7px;display:flex;flex-direction:column;gap:5px;";
-
-        const wfCallout = document.createElement("div");
-        wfCallout.style.cssText =
-          "font-size:8px;color:#484848;line-height:1.5;padding:3px 4px;background:#10151d;" +
-          "border:1px solid #161d28;border-radius:3px;";
-        wfCallout.textContent =
-          "Search Civitai ComfyUI workflows. Click Load to open in a new canvas tab.";
-
-        const wfSearchRow = document.createElement("div");
-        wfSearchRow.style.cssText = "display:flex;gap:4px;";
-        const wfSearchInput = document.createElement("input");
-        wfSearchInput.type = "text"; wfSearchInput.placeholder = "Search workflows\u2026";
-        wfSearchInput.style.cssText =
-          "flex:1;background:#0b0f15;border:1px solid #1c2431;border-radius:3px;" +
-          "color:#c2cddb;font-size:10px;padding:3px 7px;outline:none;font-family:inherit;";
-        wfSearchInput.onfocus = () => { wfSearchInput.style.borderColor="#28364a"; };
-        wfSearchInput.onblur  = () => { wfSearchInput.style.borderColor="#1c2431"; };
-        const wfSearchBtn = document.createElement("button");
-        wfSearchBtn.textContent = "Search";
-        wfSearchBtn.style.cssText =
-          "background:#161d28;border:1px solid #202a38;border-radius:3px;" +
-          "color:#7a8a9c;font-size:9px;padding:2px 8px;cursor:pointer;font-family:inherit;" +
-          "white-space:nowrap;transition:color .1s,background .1s;";
-        wfSearchBtn.onmouseenter = () => { wfSearchBtn.style.background="#202a38"; wfSearchBtn.style.color="#c2cddb"; };
-        wfSearchBtn.onmouseleave = () => { wfSearchBtn.style.background="#161d28"; wfSearchBtn.style.color="#7a8a9c"; };
-        wfSearchRow.appendChild(wfSearchInput);
-        wfSearchRow.appendChild(wfSearchBtn);
-
-        wfFilterBar.appendChild(wfCallout);
-        wfFilterBar.appendChild(wfSearchRow);
-
-        // ── Status / spinner ─────────────────────────────────────────────
-        const wfStatus = document.createElement("div");
-        wfStatus.style.cssText = "font-size:9px;color:#31415a;text-align:center;padding:8px 6px;display:none;";
-        const wfSpinner = document.createElement("div");
-        wfSpinner.style.cssText = "font-size:9px;color:#31415a;text-align:center;padding:8px 6px;display:none;";
-        wfSpinner.textContent = "Searching\u2026";
-
-        // ── List with sentinel ────────────────────────────────────────────
-        const wfList = document.createElement("div");
-        wfList.style.cssText =
-          "flex:1;overflow-y:auto;padding:5px 6px;" +
-          "display:flex;flex-direction:column;gap:6px;min-height:0;";
-        const wfSentinel = document.createElement("div");
-        wfSentinel.style.cssText = "height:1px;flex-shrink:0;";
-        wfList.appendChild(wfSentinel);
-
-        const _mkWfCard = (item) => {
-          const card = document.createElement("div");
-          card.style.cssText =
-            "background:#141a24;border:1px solid #1c2431;border-radius:4px;" +
-            "overflow:hidden;display:flex;flex-direction:column;flex-shrink:0;margin-bottom:6px;" +
-            "transition:border-color .15s;cursor:pointer;";
-          card.onmouseenter = () => card.style.borderColor="rgba(109,184,232,0.45)";
-          card.onmouseleave = () => card.style.borderColor="#1c2431";
-          card.onclick = (ev) => { if (ev.target.tagName === "BUTTON") return; _showWfDetail(item); };
-
-          // Cover image
-          if (item.coverUrl) {
-            const imgWrap = document.createElement("div");
-            imgWrap.style.cssText = "width:100%;height:110px;background:#0b0f15;overflow:hidden;flex-shrink:0;";
-            const img = document.createElement("img");
-            img.src = item.coverUrl;
-            img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
-            img.onerror = () => { imgWrap.style.display="none"; };
-            imgWrap.appendChild(img);
-            card.appendChild(imgWrap);
-          }
-
-          const info = document.createElement("div");
-          info.style.cssText = "padding:5px 8px 6px;";
-
-          // Source badge + title row
-          const titleRow = document.createElement("div");
-          titleRow.style.cssText = "display:flex;align-items:center;gap:4px;margin-bottom:3px;";
-          const sourceBadge = document.createElement("span");
-          sourceBadge.textContent = item.source === "civitai" ? "CIV" : "SEA";
-          sourceBadge.style.cssText =
-            "font-size:7px;font-weight:700;padding:1px 4px;border-radius:2px;flex-shrink:0;" +
-            (item.source === "civitai"
-              ? "background:rgba(100,160,255,0.15);color:#6490cc;border:1px solid rgba(100,160,255,0.2);"
-              : "background:rgba(180,100,255,0.15);color:#b464cc;border:1px solid rgba(180,100,255,0.2);");
-          const titleEl = document.createElement("div");
-          titleEl.style.cssText =
-            "font-size:9px;color:#8a9aac;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;";
-          titleEl.textContent = item.title || "Untitled";
-          titleEl.title = item.title || "";
-          titleRow.appendChild(sourceBadge);
-          titleRow.appendChild(titleEl);
-          info.appendChild(titleRow);
-
-          // Stats row
-          const statsRow = document.createElement("div");
-          statsRow.style.cssText = "display:flex;gap:6px;margin-bottom:5px;";
-          const _mkStat = (label) => {
-            const s = document.createElement("span");
-            s.style.cssText = "font-size:8px;color:#31415a;";
-            s.textContent = label;
-            return s;
-          };
-          if (item.runCount)  statsRow.appendChild(_mkStat("\u25b6 " + item.runCount.toLocaleString()));
-          if (item.downloads) statsRow.appendChild(_mkStat("\u2193 " + item.downloads.toLocaleString()));
-          if (statsRow.children.length) info.appendChild(statsRow);
-
-          // Description
-          if (item.description) {
-            const descEl = document.createElement("div");
-            descEl.style.cssText =
-              "font-size:8px;color:#31415a;line-height:1.4;margin-bottom:5px;" +
-              "display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;";
-            descEl.textContent = item.description;
-            info.appendChild(descEl);
-          }
-
-          // Load button
-          const loadBtn = document.createElement("button");
-          loadBtn.textContent = "Load Workflow";
-          loadBtn.style.cssText =
-            "width:100%;background:#1a2a22;border:1px solid rgba(109,184,232,0.3);border-radius:3px;" +
-            "color:rgba(109,184,232,0.85);font-size:10px;font-weight:600;padding:4px 0;cursor:pointer;" +
-            "font-family:inherit;transition:background .1s,border-color .1s;";
-          loadBtn.onmouseenter = () => { loadBtn.style.background="#1e3328"; loadBtn.style.borderColor="rgba(109,184,232,0.5)"; };
-          loadBtn.onmouseleave = () => { loadBtn.style.background="#1a2a22"; loadBtn.style.borderColor="rgba(109,184,232,0.3)"; };
-          // Disable if there is genuinely nothing to fetch
-          if (item.source === "civitai" && !item.downloadUrl && !item.versionId && !item.id) {
-            loadBtn.disabled = true;
-            loadBtn.style.opacity = "0.4";
-            loadBtn.style.cursor = "default";
-            loadBtn.title = "No workflow file available";
-          }
-          loadBtn.onclick = async (ev) => {
-            ev.stopPropagation();
-            loadBtn.textContent = "Fetching\u2026";
-            loadBtn.disabled = true;
-            const _ac = _wfProbeStart();
-            try {
-              const resp = await api.fetchApi("/epe/prompts/workflow-detail", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  id:          item.id,
-                  source:      item.source,
-                  downloadUrl: item.downloadUrl || "",
-                  versionId:   item.versionId   || "",
-                }),
-                signal: _ac ? _ac.signal : undefined,
-              });
-              const data = await resp.json();
-              if (_ac && _ac.signal.aborted) return;
-              if (resp.status === 403) throw new Error("\u26a0 Login required on Civitai to download this workflow");
-              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-              if (data.error) throw new Error(data.error);
-              if (!data.workflow) throw new Error("No workflow returned");
-              loadBtn.textContent = "Loading\u2026";
-              await _epeOpenTemplate(data.workflow);
-              if (_ac && _ac.signal.aborted) return;
-              loadBtn.textContent = "Loaded \u2713";
-              setTimeout(() => {
-                if (_ac && _ac.signal.aborted) return;
-                loadBtn.textContent = "Load Workflow"; loadBtn.disabled = false;
-              }, 2000);
-            } catch(e) {
-              if (_ac && _ac.signal.aborted) return;
-              loadBtn.textContent = "Error: " + (e.message || "failed");
-              loadBtn.style.color = "#c66";
-              loadBtn.disabled = false;
-              setTimeout(() => {
-                if (_ac && _ac.signal.aborted) return;
-                loadBtn.textContent = "Load Workflow";
-                loadBtn.style.color = "rgba(109,184,232,0.85)";
-              }, 3000);
-            } finally {
-              _wfProbeDone(_ac);
-            }
-          };
-          info.appendChild(loadBtn);
-          card.appendChild(info);
-          return card;
-        };
-
-        // ── Fetch + load logic ────────────────────────────────────────────
-        // Civitai is the only workflow source left, so this is constant.
-        const _wfActiveSource = () => "civitai";
-
-        // Same as the booru engine's: dispose needs something to abort.
-        let _wfAbort = null;
-        const _wfFetchPage = async (page) => {
-          const q = _wfState.query.trim();
-          try { if (_wfAbort) _wfAbort.abort(); } catch (_e) {}
-          const _ctl = (typeof AbortController !== "undefined") ? new AbortController() : null;
-          _wfAbort = _ctl;
-          const resp = await api.fetchApi("/epe/prompts/search-workflows", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ query: q, page, cursor: _wfState.cursor, source: _wfActiveSource() }),
-            signal: _ctl ? _ctl.signal : undefined,
-          });
-          if (!resp.ok) throw new Error(`Workflow search error ${resp.status}`);
-          return resp.json();
-        };
-
-        // The three guards _mkBooruEngine has and this hand-rolled loader
-        // never adopted. Same numbers, same reasons — see the comments there.
-        const WF_MAX_PAGE_ITEMS = 200;
-        const WF_MAX_RESULTS    = 600;
-
-        // One page in, capped, per-item guarded, pushed and rendered. A
-        // single malformed item used to throw out of the forEach into
-        // _wfLoadMore's catch, which discarded every card on the page and
-        // burned a failure strike; two such pages killed the pane for the
-        // session.
-        const _wfLandItems = (items) => {
-          if (!Array.isArray(items)) return 0;
-          if (items.length > WF_MAX_PAGE_ITEMS) {
-            console.warn("[EPE] workflow search: upstream page had " +
-                         items.length + " items — using the first " +
-                         WF_MAX_PAGE_ITEMS);
-            items = items.slice(0, WF_MAX_PAGE_ITEMS);
-          }
-          const landed = [];
-          for (const item of items) {
-            if (!item || typeof item !== "object") continue;
-            let card = null;
-            try { card = _mkWfCard(item); } catch (_e) { card = null; }
-            if (card) { wfList.insertBefore(card, wfSentinel); landed.push(item); }
-          }
-          _epePushAll(_wfState.results, landed);
-          return landed.length;
-        };
-
-        const _wfLoadMore = async () => {
-          if (_wfState.loading || _wfState.exhausted) return;
-          // Scrolling was unbounded here: the results array, the DOM cards and
-          // every decoded cover image stayed resident for the node's lifetime.
-          // The cap is stated in the pane rather than the list just stopping.
-          if (_wfState.results.length >= WF_MAX_RESULTS) {
-            _wfState.exhausted = true;
-            wfStatus.textContent =
-              "Showing the first " + WF_MAX_RESULTS +
-              " — narrow the search to see different results.";
-            wfStatus.style.display = "block";
-            return;
-          }
-          _wfState.loading = true;
-          _wfInFlight++;
-          wfSpinner.style.display = "block";
-          const gen = _epeWfGen;
-          const myRun = ++_wfRun;
-          // A run that ends in failure must not write its exhausted flag
-          // into the cache, or the pane stays dead across every rebuild.
-          let _failed = false;
-          // Nor may hitting the gated-page bound: that is a stop for this
-          // attempt, not a statement about the catalogue.
-          let _softStop = false;
-          // Set when the page came back empty while upstream says there is
-          // more: every result on it was login-gated.
-          let _skipToNext = false;
-          try {
-            const data = await _wfFetchPage(_wfState.page);
-            if (gen !== _epeWfGen) {
-              // Superseded — by this panel's own newer search, or by another
-              // EPE node's (the counter is shared). In the second case this
-              // panel is left with nothing rendered and an observer that will
-              // not fire again, so leave a control behind rather than a
-              // silently blank pane.
-              if (myRun === _wfRun) {
-                wfStatus.textContent = _wfState.results.length
-                  ? "Load interrupted — click to continue."
-                  : "Search interrupted — click to try again.";
-                wfStatus.style.display = "block";
-              }
-              return;
-            }
-            if (data && data.error && data.items && data.items.length) {
-              // Partial: results came back but a later page failed. Show what
-              // arrived and say why the list stops here.
-              _wfLandItems(data.items);
-              // Keep going: the server returns a usable cursor with a partial
-              // page, and ending the search here threw that away over what may
-              // be a transient upstream blip.
-              // A partial page still delivered items, so it clears the
-              // strike count — otherwise "consecutive" failures could be
-              // separated by successful pages and still kill the list.
-              _wfFails = 0;
-              _wfEmpties = 0;
-              _wfState.page++;
-              _wfAdvanceCursor(data.metadata?.nextCursor);
-              if (!data.metadata?.hasMore) _wfState.exhausted = true;
-              wfStatus.textContent = "Some results unavailable: " + data.error;
-              wfStatus.style.display = "block";
-            } else if (data && data.error) {
-              // Upstream trouble is not the same as an empty catalogue —
-              // and a 200 carrying an error is the COMMON failure shape, so
-              // it earns the same tolerance as a thrown request instead of
-              // killing a hundred loaded cards on one rate-limit blip.
-              _failed = true;
-              _wfFails++;
-              if (_wfFails >= 2) _wfState.exhausted = true;
-              wfStatus.textContent = "Search error: " + data.error
-                + (_wfFails < 2 ? " — click to retry" : "");
-              wfStatus.style.display = "block";
-            } else if (!data || !data.items || data.items.length === 0) {
-              if (data && data.metadata && data.metadata.hasMore && _wfEmpties < 5) {
-                // Empty but not finished: every result on this upstream page
-                // needed a login to download, so the server dropped them all.
-                // Reading that as the end of the catalogue made everything
-                // past the first fully gated page unreachable. Advance and
-                // try the next one — bounded, so a wholly gated tail still
-                // terminates instead of scrolling forever.
-                _wfEmpties++;
-                _wfState.page++;
-                _wfAdvanceCursor(data.metadata.nextCursor);
-                _skipToNext = true;
-              } else {
-                _wfState.exhausted = true;
-                // Stopping because the bound ran out is not the same as
-                // reaching the end. Say so, offer the retry, and keep it out
-                // of the cache so a rebuild is not born dead.
-                if (data && data.metadata && data.metadata.hasMore) {
-                  _softStop = true;
-                  // Consume this page like the skip branch does, or every
-                  // "keep looking" click re-fetches the page already known
-                  // to be entirely gated — the slowest request there is.
-                  _wfState.page++;
-                  _wfAdvanceCursor(data.metadata.nextCursor);
-                  wfStatus.textContent =
-                    "Only login-required workflows on this stretch — click to keep looking.";
-                  wfStatus.style.display = "block";
-                } else if (_wfState.results.length === 0) {
-                  wfStatus.textContent = "No workflows found.";
-                  wfStatus.style.display = "block";
-                } else {
-                  const endMsg = document.createElement("div");
-                  endMsg.style.cssText = "color:#24303f;font-size:9px;text-align:center;padding:8px;";
-                  endMsg.textContent = "\u2014 end of results \u2014";
-                  wfList.appendChild(endMsg);
-                }
-              }
-            } else {
-              const _landed = _wfLandItems(data.items);
-              _wfFails = 0;
-              _wfState.page++;
-              _wfAdvanceCursor(data.metadata?.nextCursor);
-              if (!data.metadata?.hasMore) _wfState.exhausted = true;
-              // Nothing rendered from a page that HAD items — every one of
-              // them failed to build a card. Nothing was inserted before the
-              // sentinel, so the observer's intersection state never changes
-              // and it will not fire again; without this the pane stopped
-              // mid-catalogue with no cards, no message and no control. The
-              // booru engine has had this branch all along.
-              // No Array.isArray here: _wfLandItems returns 0 for a
-              // non-array outright, so gating on it excluded the one shape
-              // where landing is GUARANTEED to fail — an upstream or proxy
-              // that answers `items` as a string passed the emptiness guard
-              // above, landed nothing, and fell to the else, leaving the pane
-              // blank and inert with the observer unable to fire again.
-              if (_landed === 0 && data.items && data.items.length) {
-                _wfEmpties++;
-                if (_wfEmpties < 5 && !_wfState.exhausted) {
-                  _skipToNext = true;
-                } else {
-                  _softStop = true;
-                  _wfState.exhausted = true;
-                  wfStatus.textContent = _wfState.results.length
-                    ? "No more usable results — click to try again."
-                    : "Nothing usable came back — click to try again.";
-                  wfStatus.style.display = "block";
-                }
-              } else {
-                _wfEmpties = 0;
-              }
-            }
-          } catch(e) {
-            if (gen !== _epeWfGen) return;
-            // Stop the scroll observer re-firing against a failing endpoint,
-            // but not on the first blip — and never write that into the cache,
-            // or the pane stays dead across node rebuilds.
-            _failed = true;
-            _wfFails++;
-            if (_wfFails >= 2) _wfState.exhausted = true;
-            wfStatus.textContent = "Search error: " + (e.message || e)
-              + (_wfFails < 2 ? " — click to retry" : "");
-            wfStatus.style.display = "block";
-          } finally {
-            _wfInFlight = Math.max(0, _wfInFlight - 1);
-            if (_wfInFlight === 0) wfSpinner.style.display = "none";
-            // Release `loading` only if this is still the latest load for
-            // this panel. Guarding it by GENERATION stranded a panel whose
-            // run another panel superseded; not guarding it at all let a
-            // superseded run free a flag the live one owned, and the
-            // observer then fetched the same cursor twice.
-            if (myRun === _wfRun) _wfState.loading = false;
-            // The cache: only the current search, from the panel that owns it.
-            if (gen === _epeWfGen && _wfEpoch === _epeWfOwner) {
-            // Survives the node rebuild that a workflow tab switch causes.
-            // Capped: the restore block repaints every cached card and each one
-            // pulls a cover image, so an unbounded cache turns a tab switch into
-            // hundreds of DOM builds and image requests.
-            _epeWfPersist.results   = _wfState.results.slice(-150);
-            _epeWfPersist.cursor    = _wfState.cursor;
-            // Browse pages by NUMBER, and the restore used to rebuild that
-            // from the card count — which under-counts as soon as the server
-            // has dropped login-gated results, so it re-served pages the
-            // user had already scrolled past.
-            _epeWfPersist.page      = _wfState.page;
-            // Never cache a failure. Round 3 said it did not and then wrote
-            // it here anyway, so two bad rounds left the pane dead for the
-            // rest of the session, across every rebuild, even once the
-            // endpoint recovered.
-            _epeWfPersist.exhausted = _wfState.exhausted && !_failed && !_softStop;
-            }
-          }
-          // Outside the finally, so `loading` has already been released:
-          // the page just consumed was entirely gated, so go get the next.
-          if (_skipToNext && gen === _epeWfGen && _wfEpoch === _epeWfOwner)
-            return _wfLoadMore();
-        };
-
-        const _wfDoSearch = () => {
-          const q = wfSearchInput.value.trim();
-          _epeWfGen++;                  // invalidate anything still in flight
-          // The write-back further down is guarded by `_wfEpoch ===
-          // _epeWfOwner`; this clear was not. So a non-owner node wiped the
-          // OWNER's cache, seeded it with its own query, and then refused to
-          // fill it — and the owner's next rebuild saw a non-empty query with
-          // empty results and re-ran a search the user never typed there,
-          // throwing away everything they had scrolled through. Searching
-          // here is a claim on the pane, so take ownership rather than
-          // skipping the clear. (_wfEpoch is a `let` for this reason — see
-          // its declaration.)
-          _wfEpoch = ++_epeWfOwner;
-          _epeWfPersist.query = q;
-          _epeWfPersist.results = []; _epeWfPersist.cursor = "";
-          _epeWfPersist.page = 1; _epeWfPersist.exhausted = false;
-          _wfFails = 0;
-          _wfEmpties = 0;
-          _wfState.query = q; _wfState.page = 1; _wfState.cursor = "";
-          _wfState.loading = false; _wfState.exhausted = false; _wfState.results = [];
-          // innerHTML="" detaches wfStatus too, and it is never re-added —
-          // every status message after the first search went to a node that
-          // was no longer in the document.
-          wfList.innerHTML = ""; wfList.appendChild(wfSentinel); wfList.appendChild(wfStatus);
-          wfStatus.style.display = "none";
-          // An empty box browses. It used to print "Enter a search term
-          // above." and return — and the observer, seeing the sentinel back
-          // at the top of an emptied list, immediately browsed anyway, so
-          // the results and the message contradicted each other.
-          _wfLoadMore();
-        };
-        wfSearchBtn.onclick  = _wfDoSearch;
-        wfSearchInput.onkeydown = (ev) => { if (ev.key === "Enter") _wfDoSearch(); };
-
-        // Restore after a node rebuild (switching ComfyUI workflow tabs, which
-        // is exactly what loading a workflow does). Repaint the cards we already
-        // have rather than re-running the search — a refetch drops everything
-        // scrolled past and leaves the pane blank while it waits on Civitai.
-        // Not `if (query)`: an empty box BROWSES, and a browse fills this
-        // cache like any search. Gating on the query meant every browse page
-        // was cached and none of them could ever be read back.
-        if (_epeWfPersist.query || _epeWfPersist.results.length) {
-          wfSearchInput.value = _epeWfPersist.query;
-          if (_epeWfPersist.results.length) {
-            _wfState.query     = _epeWfPersist.query;
-            // Filled from what actually RENDERS, below — an entry whose card
-            // throws is not a result. Copying the cache wholesale let
-            // _wfState.results exceed the visible cards, so WF_MAX_RESULTS
-            // counted phantoms and the next write put them back in the cache.
-            _wfState.results   = [];
-            _wfState.cursor    = _epeWfPersist.cursor;
-            _wfState.exhausted = _epeWfPersist.exhausted;
-            // From the CACHE's length, not the state's: the state is filled
-            // below now, so reading it here would always see zero.
-            _wfState.page      = _epeWfPersist.page
-                              || (1 + Math.ceil(_epeWfPersist.results.length / 20));
-            wfStatus.style.display = "none";
-            // The cache is a stranger's data too once a workflow file has
-            // been round-tripped through it, and _mkWfCard reads .coverUrl
-            // straight off each entry.
-            _epeWfPersist.results.forEach(item => {
-              if (!item || typeof item !== "object") return;
-              let card = null;
-              try { card = _mkWfCard(item); } catch (_e) { card = null; }
-              if (card) { wfList.insertBefore(card, wfSentinel); _wfState.results.push(item); }
-            });
-          } else {
-            requestAnimationFrame(() => _wfDoSearch());
-          }
-        }
-
-        // A failure that leaves the list empty inserts nothing before the
-        // sentinel, so its intersection state never changes and the observer
-        // below never fires again — "scroll to retry" was advice the user
-        // could not follow. Make the message itself the control.
-        wfStatus.style.cursor = "pointer";
-        wfStatus.title = "Click to try again";
-        wfStatus.onclick = () => {
-          // No query guard: the pane BROWSES with an empty query, which is
-          // exactly the state that produces an empty list with a message on
-          // it — so guarding on "has a query or has cards" disabled the
-          // control in the only case it was added for.
-          if (_wfState.loading) return;
-          _wfState.exhausted = false;
-          _wfEmpties = 0;
-          _wfFails = 0;
-          wfStatus.style.display = "none";
-          _wfLoadMore();
-        };
-
-        // Infinite scroll
-        const _wfObserver = new IntersectionObserver(entries => {
-          if (entries[0].isIntersecting) _wfLoadMore();
-        }, { threshold: 0.1 });
-        _wfObserver.observe(wfSentinel);
-
-        wfList.appendChild(wfStatus);
-
-        // ── Workflow detail panel ─────────────────────────────────────────
-        const wfDetail = document.createElement("div");
-        wfDetail.style.cssText = "display:none;flex:1;flex-direction:column;overflow:hidden;min-height:0;";
-
-        const _showWfDetail = (item) => {
-          wfDetail.innerHTML = "";
-          wfList.style.display = "none";
-          wfSpinner.style.display = "none";
-          wfFilterBar.style.display = "none";
-          wfDetail.style.display = "flex";
-
-          // Back header
-          const dHdr = document.createElement("div");
-          dHdr.style.cssText =
-            "display:flex;align-items:center;gap:6px;padding:6px 8px;" +
-            "border-bottom:1px solid #1c2431;background:#12171f;flex-shrink:0;";
-          const backBtn = document.createElement("button");
-          backBtn.textContent = "\u2190 Back to results";
-          backBtn.style.cssText =
-            "background:#19212d;border:1px solid #31415a;border-radius:3px;" +
-            "color:#aab8c8;font-size:9px;padding:2px 7px;cursor:pointer;font-family:inherit;flex-shrink:0;";
-          backBtn.onmouseenter = () => { backBtn.style.background="#202a38"; backBtn.style.borderColor="#4e5c6e"; backBtn.style.color="#dde6f0"; };
-          backBtn.onmouseleave = () => { backBtn.style.background="#19212d"; backBtn.style.borderColor="#31415a"; backBtn.style.color="#aab8c8"; };
-          backBtn.onclick = () => {
-            wfDetail.style.display = "none";
-            wfFilterBar.style.display = "";
-            wfList.style.display = "";
-          };
-          const dTitle = document.createElement("span");
-          dTitle.textContent = item.title || "Untitled";
-          dTitle.style.cssText = "font-size:9px;color:#4e5c6e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;";
-          dHdr.appendChild(backBtn);
-          dHdr.appendChild(dTitle);
-          wfDetail.appendChild(dHdr);
-
-          // Scrollable body
-          const dBody = document.createElement("div");
-          dBody.style.cssText = "flex:1;min-height:0;overflow-y:auto;padding:7px 8px;display:flex;flex-direction:column;gap:6px;";
-
-          // Cover image
-          if (item.coverUrl) {
-            const dImgWrap = document.createElement("div");
-            dImgWrap.style.cssText = "width:100%;background:#0b0f15;border-radius:3px;overflow:hidden;flex-shrink:0;";
-            const dImg = document.createElement("img");
-            dImg.src = item.coverUrl;
-            dImg.style.cssText = "width:100%;display:block;max-height:220px;object-fit:contain;";
-            dImg.onerror = () => { dImgWrap.style.display="none"; };
-            dImgWrap.appendChild(dImg);
-            dBody.appendChild(dImgWrap);
-          }
-
-          // Source badge + title
-          const dTitleRow = document.createElement("div");
-          dTitleRow.style.cssText = "display:flex;align-items:center;gap:5px;";
-          const dBadge = document.createElement("span");
-          dBadge.textContent = "CIVITAI";
-          dBadge.style.cssText =
-            "font-size:7px;font-weight:700;padding:1px 5px;border-radius:2px;flex-shrink:0;" +
-            (item.source === "civitai"
-              ? "background:rgba(100,160,255,0.15);color:#6490cc;border:1px solid rgba(100,160,255,0.2);"
-              : "background:rgba(180,100,255,0.15);color:#b464cc;border:1px solid rgba(180,100,255,0.2);");
-          const dTitleEl = document.createElement("div");
-          dTitleEl.textContent = item.title || "Untitled";
-          dTitleEl.style.cssText = "font-size:10px;color:#aab8c8;font-weight:600;line-height:1.3;";
-          dTitleRow.appendChild(dBadge);
-          dTitleRow.appendChild(dTitleEl);
-          dBody.appendChild(dTitleRow);
-
-          // Stats
-          if (item.runCount || item.downloads) {
-            const dStats = document.createElement("div");
-            dStats.style.cssText = "display:flex;gap:8px;";
-            const _mkStat = (label) => {
-              const s = document.createElement("span");
-              s.style.cssText = "font-size:8px;color:#31415a;";
-              s.textContent = label;
-              return s;
-            };
-            if (item.runCount)  dStats.appendChild(_mkStat("\u25b6 " + item.runCount.toLocaleString() + " runs"));
-            if (item.downloads) dStats.appendChild(_mkStat("\u2193 " + item.downloads.toLocaleString() + " downloads"));
-            dBody.appendChild(dStats);
-          }
-
-          // Description — full, scrollable read-only textarea
-          const dDescLabel = document.createElement("div");
-          dDescLabel.style.cssText = "font-size:9px;color:#31415a;font-weight:600;text-transform:uppercase;letter-spacing:.4px;flex-shrink:0;";
-          dDescLabel.textContent = "Description";
-          dBody.appendChild(dDescLabel);
-
-          // Description textarea — plain scrollable read-only, no expand/collapse
-          const wfTA = document.createElement("textarea");
-          wfTA.style.cssText =
-            "width:100%;box-sizing:border-box;background:#0e1319;border:1px solid #24303f;" +
-            "border-radius:3px;color:#aab8c8;font-size:10px;line-height:1.5;padding:5px 7px;" +
-            "resize:vertical;min-height:100px;max-height:400px;overflow-y:auto;font-family:inherit;" +
-            "outline:none;cursor:default;padding-bottom:12px;margin-bottom:8px;";
-          wfTA.value = item.description || "No description available.";
-          wfTA.readOnly = true;
-          dBody.appendChild(wfTA);
-
-          // Node info section — fetched lazily from workflow-detail
-          const dInfoSection = document.createElement("div");
-          dInfoSection.style.cssText = "display:flex;flex-direction:column;gap:4px;";
-          dBody.appendChild(dInfoSection);
-
-          // Only fetch if there is something to fetch:
-          // Civitai needs downloadUrl, versionId, or at minimum item.id (the backend will resolve)
-          const _canFetchWf = !!(item.downloadUrl || item.versionId || item.id);
-
-          if (_canFetchWf) {
-            const dInfoStatus = document.createElement("div");
-            dInfoStatus.style.cssText = "font-size:9px;color:#31415a;font-style:italic;";
-            dInfoStatus.textContent = "Fetching workflow info…";
-            dInfoSection.appendChild(dInfoStatus);
-
-            const _wfDetailAc = _wfProbeStart();
-            api.fetchApi("/epe/prompts/workflow-detail", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                id:          item.id,
-                source:      item.source,
-                downloadUrl: item.downloadUrl || "",
-                versionId:   item.versionId   || "",
-              }),
-              signal: _wfDetailAc ? _wfDetailAc.signal : undefined,
-            }).then(r => { return r.json().then(data => ({ status: r.status, data })); })
-            .then(({ status, data }) => {
-              // Bail if the fetch was aborted during dispose — otherwise
-              // this handler pins the detached editor DOM by mutating it.
-              if (_wfDetailAc && _wfDetailAc.signal.aborted) return;
-              dInfoSection.innerHTML = "";
-              if (data.error) {
-                // Even on error, populate description if the backend returned one
-                if (data.description && wfTA.value === "No description available.") {
-                  wfTA.value = data.description;
-                }
-                const errEl = document.createElement("div");
-                errEl.style.cssText = "font-size:9px;font-style:italic;" + (status === 403 ? "color:#a07830;" : "color:#744;");
-                // `data.error` was read for truthiness and then thrown
-                // away, so every non-403 showed the same eight words. The
-                // server now refuses an over-size archive rather than quietly
-                // handing back a different workflow from inside it — and that
-                // refusal is only useful if its reason is visible.
-                // typeof-checked before .trim(): `error` is whatever the
-                // server sent, and a proxy that answers `{"error": 500}` would
-                // throw inside the very branch that exists to report a
-                // failure.
-                const _why = (typeof data.error === "string" && data.error.trim())
-                  ? data.error.trim().slice(0, 200) : "";
-                errEl.textContent = status === 403
-                  ? "⚠ Login required on Civitai to download this workflow."
-                  : (_why ? "Could not load workflow info — " + _why
-                          : "Could not load workflow info.");
-                dInfoSection.appendChild(errEl);
-                // Disable load button on auth failure
-                dLoadBtn.disabled = true;
-                dLoadBtn.style.opacity = "0.4";
-                dLoadBtn.style.cursor = "default";
-                return;
-              }
-              // Node count chip
-              if (data.nodeCount) {
-                const nodeChip = document.createElement("span");
-                nodeChip.textContent = "\u25a6 " + data.nodeCount + " nodes";
-                nodeChip.style.cssText =
-                  "font-size:8px;color:#4e5c6e;background:#10151d;border:1px solid #1c2431;" +
-                  "border-radius:2px;padding:2px 6px;display:inline-block;width:fit-content;";
-                dInfoSection.appendChild(nodeChip);
-              }
-              // Custom nodes list
-              if (data.customNodes && data.customNodes.length > 0) {
-                const cnLabel = document.createElement("div");
-                cnLabel.style.cssText = "font-size:9px;color:#31415a;font-weight:600;text-transform:uppercase;letter-spacing:.4px;margin-top:2px;";
-                cnLabel.textContent = "Custom Nodes";
-                dInfoSection.appendChild(cnLabel);
-                data.customNodes.forEach(cn => {
-                  const cnEl = document.createElement("div");
-                  cnEl.style.cssText = "font-size:9px;color:#4e5c6e;padding:2px 0;";
-                  cnEl.textContent = "\u2022 " + cn.package;
-                  dInfoSection.appendChild(cnEl);
-                });
-              } else if (data.nodeCount) {
-                const cnEl = document.createElement("div");
-                cnEl.style.cssText = "font-size:9px;color:#31415a;font-style:italic;";
-                cnEl.textContent = "No custom nodes required.";
-                dInfoSection.appendChild(cnEl);
-              }
-              // Update description textarea with the richer version from the detail fetch
-              if (data.description && data.description.length > wfTA.value.length) {
-                wfTA.value = data.description;
-              }
-              // Cache the workflow for the Load button
-              dLoadBtn._cachedWorkflow = data.workflow || null;
-            }).catch(() => {
-              // Same abort-check as .then above — an abort rejects the
-              // chain, and we must NOT touch the detached DOM after that.
-              if (_wfDetailAc && _wfDetailAc.signal.aborted) return;
-              dInfoSection.innerHTML = "";
-              const errEl = document.createElement("div");
-              errEl.style.cssText = "font-size:9px;color:#744;font-style:italic;";
-              errEl.textContent = "Could not load workflow info.";
-              dInfoSection.appendChild(errEl);
-            }).finally(() => { _wfProbeDone(_wfDetailAc); });
-          } else {
-            // No download source — show message and disable Load button
-            const naEl = document.createElement("div");
-            naEl.style.cssText = "font-size:9px;color:#31415a;font-style:italic;";
-            naEl.textContent = "No workflow file available for this item.";
-            dInfoSection.appendChild(naEl);
-            setTimeout(() => {
-              dLoadBtn.disabled = true;
-              dLoadBtn.style.opacity = "0.4";
-              dLoadBtn.style.cursor = "default";
-              dLoadBtn.title = "No workflow file available";
-            }, 0);
-          }
-
-          // Load Workflow button
-          const dLoadBtn = document.createElement("button");
-          dLoadBtn._cachedWorkflow = null;
-          dLoadBtn.textContent = "Load Workflow";
-          dLoadBtn.style.cssText =
-            "width:100%;background:#1a2a22;border:1px solid rgba(109,184,232,0.3);border-radius:3px;" +
-            "color:rgba(109,184,232,0.85);font-size:10px;font-weight:600;padding:5px 0;cursor:pointer;" +
-            "font-family:inherit;transition:background .1s,border-color .1s;margin-top:4px;";
-          dLoadBtn.onmouseenter = () => { dLoadBtn.style.background="#1e3328"; dLoadBtn.style.borderColor="rgba(109,184,232,0.5)"; };
-          dLoadBtn.onmouseleave = () => { dLoadBtn.style.background="#1a2a22"; dLoadBtn.style.borderColor="rgba(109,184,232,0.3)"; };
-          dLoadBtn.onclick = async (ev) => {
-            ev.stopPropagation();
-            if (dLoadBtn._cachedWorkflow) {
-              dLoadBtn.textContent = "Loading\u2026";
-              dLoadBtn.disabled = true;
-              // Same abort wiring as the fetch branch below. `_epeOpenTemplate`
-              // itself self-protects against destroying the user's graph, but
-              // the post-await setTimeouts would still mutate a detached
-              // dLoadBtn if dispose fired mid-load.
-              const _ac0 = _wfProbeStart();
-              try {
-                await _epeOpenTemplate(dLoadBtn._cachedWorkflow);
-                if (_ac0 && _ac0.signal.aborted) return;
-                dLoadBtn.textContent = "Loaded \u2713";
-                setTimeout(() => { if (_ac0 && _ac0.signal.aborted) return;
-                  dLoadBtn.textContent = "Load Workflow"; dLoadBtn.disabled = false; }, 2000);
-              } catch(e) {
-                if (_ac0 && _ac0.signal.aborted) return;
-                dLoadBtn.textContent = "Error: " + (e.message || "failed");
-                dLoadBtn.style.color = "#c66";
-                dLoadBtn.disabled = false;
-                setTimeout(() => { if (_ac0 && _ac0.signal.aborted) return;
-                  dLoadBtn.textContent = "Load Workflow"; dLoadBtn.style.color = "rgba(109,184,232,0.85)"; }, 3000);
-              } finally {
-                _wfProbeDone(_ac0);
-              }
-            } else {
-              // Workflow not yet cached — fetch now
-              dLoadBtn.textContent = "Fetching\u2026";
-              dLoadBtn.disabled = true;
-              const _ac2 = _wfProbeStart();
-              try {
-                const resp = await api.fetchApi("/epe/prompts/workflow-detail", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    id:          item.id,
-                    source:      item.source,
-                    downloadUrl: item.downloadUrl || "",
-                    versionId:   item.versionId   || "",
-                  }),
-                  signal: _ac2 ? _ac2.signal : undefined,
-                });
-                const data = await resp.json();
-                if (_ac2 && _ac2.signal.aborted) return;
-                if (resp.status === 403) throw new Error("\u26a0 Login required on Civitai to download this workflow");
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                if (data.error) throw new Error(data.error);
-                if (!data.workflow) throw new Error("No workflow returned");
-                dLoadBtn.textContent = "Loading\u2026";
-                await _epeOpenTemplate(data.workflow);
-                if (_ac2 && _ac2.signal.aborted) return;
-                dLoadBtn.textContent = "Loaded \u2713";
-                setTimeout(() => { if (_ac2 && _ac2.signal.aborted) return;
-                  dLoadBtn.textContent = "Load Workflow"; dLoadBtn.disabled = false; }, 2000);
-              } catch(e) {
-                if (_ac2 && _ac2.signal.aborted) return;
-                dLoadBtn.textContent = "Error: " + (e.message || "failed");
-                dLoadBtn.style.color = "#c66";
-                dLoadBtn.disabled = false;
-                setTimeout(() => { if (_ac2 && _ac2.signal.aborted) return;
-                  dLoadBtn.textContent = "Load Workflow"; dLoadBtn.style.color = "rgba(109,184,232,0.85)"; }, 3000);
-              } finally {
-                _wfProbeDone(_ac2);
-              }
-            }
-          };
-          dBody.appendChild(dLoadBtn);
-          wfDetail.appendChild(dBody);
-        };
-
-        rpWorkflowPanel.appendChild(wfFilterBar);
-        rpWorkflowPanel.appendChild(wfSpinner);
-        rpWorkflowPanel.appendChild(wfList);
-        rpWorkflowPanel.appendChild(wfDetail);
-
-        // ═════════════════════════════════════════════════════════════════
-
+        // ── Micro action button ──────────────────────────────────────────
         const _mkBtn = (label,title,col) => {
           const b=document.createElement("button");
           b.textContent=label; b.title=title;
@@ -11757,10 +8983,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // that shaped the previous prompt no longer describes what's here.
           _ieThreadClear();
           // Every other wholesale replacement pushes first — Use Prompt from a
-          // PNG extract, Civitai Use, Genur Use, Clear, Load from file, and
-          // both review commits. This one did not, so on a freshly-loaded
-          // workflow (empty undo stack) the user's prompt went with no way
-          // back: Ctrl+Z did nothing, and the dispatch below had already
+          // PNG extract, Clear, Load from file, and both review commits. This
+          // one did not, so on a freshly-loaded workflow (empty undo stack)
+          // the user's prompt went with no way back: Ctrl+Z did nothing, and the dispatch below had already
           // written the new text into epe_prompt AND the tab slot.
           if (textEl._epePushUndo) textEl._epePushUndo();
           textEl.value=item.text; updateTokenBadge(item.text);
@@ -11776,7 +9001,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // would be confusing. Discard first, then insert into restored text.
           if (_reviewMode) _autoDiscardReview("Snippet insert — result discarded");
           // Same as _useItem, and worse: this splices out [selectionStart,
-          // selectionEnd). The selection survives the click on the rail, so a
+          // selectionEnd). The selection survives the click on the button, so a
           // user who had a paragraph selected lost it — silently, and with
           // nothing on the undo stack to get it back.
           if (textEl._epePushUndo) textEl._epePushUndo();
@@ -12095,13 +9320,13 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         };
 
         // ── Tab switching ────────────────────────────────────────────────
-        // Style-tuning + panel state. Declared early: both _epePersistUi and
-        // _epePersistStyle read these, and a `let` read before its declaration
-        // throws (temporal dead zone) — which silently broke persistence.
-        let _styleActive   = "default";
-        let _styleOverride = false;
+        // Panel state. Declared early: _epePersistUi reads these, and a `let`
+        // read before its declaration throws (temporal dead zone) — which
+        // silently broke persistence. _styleOpen is the Wireless targets block;
+        // the name and its `styleOpen` key date from when style tuning shared
+        // it, kept so saved workflows still restore.
         let _styleOpen     = true;
-        let _rpActive      = "favorites";
+        let _rpActive      = "enhance";
 
         // Persist lightweight UI state (panel tab, style section open/closed).
         const _epePersistUi = () => {
@@ -12136,10 +9361,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 });
               }
             } catch (_e) {}
-            // Same rule for the rail and the tuning block: only record a size
-            // while the panel is open, or a collapsed session would persist 0
-            // and reopen to nothing.
-            const _rw = _railCollapsed ? undefined : (_railW || undefined);
+            // Same rule for the tuning block: only record a size while it is
+            // open, or a collapsed session would persist 0 and reopen to nothing.
             const _th = !_styleOpen ? undefined : (_tuneH || undefined);
             // Object.assign MERGES onto _prev — a workflow saved by a NEWER
             // build carries keys this build does not know, and rebuilding
@@ -12151,8 +9374,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               styleOpen: _styleOpen,
               libraryWidth: _w || _prev.libraryWidth || undefined,
               libraryCollapsed: _libCollapsed || undefined,
-              railWidth: _rw || _prev.railWidth || undefined,
-              railCollapsed: _railCollapsed || undefined,
+              // Marks a layout saved since the left rail became the Enhance
+              // tab; _epeUiRestore reads it.
+              enhanceTab: true,
               tuneHeight: _th || _prev.tuneHeight || undefined,
             });
           } catch (_e) {}
@@ -12161,21 +9385,15 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         const _setRpTab = (id, opts) => {
           // This used to discard an active review, on the reasoning that
           // switching library tabs "implicitly abandons the result". It does
-          // not: this is the right-hand rail, and it cannot reach the result at
+          // not: this is the right-hand panel, and it cannot reach the result at
           // all — the review strips, the prompt box and the variations cards
-          // are all in the editor. Moving from Favorites to Civitai is neither
+          // are all in the editor. Moving from Favorites to Snippets is neither
           // Use this nor Discard, so it no longer ends the review.
           //
           // (The keepReview opt is kept for callers that pass it: focusing the
           // ✎ box, the steps chip and the first-keystroke jump all call this to
           // bring the Instruct pane into view, and are not tab switches at all.)
-          const _rpPrev = _rpActive;
           _rpActive=id;
-          // The Load Workflow button is shared by every media tab. Leaving it
-          // armed across a tab switch meant clicking it while browsing Genur
-          // loaded a workflow for a Civitai image that was no longer on
-          // screen. Any genuine move re-arms from the new tab's own detail.
-          if (_rpPrev !== id) { try { _setGetWfBtn(false, null); } catch (_e) {} }
           if (!(opts && opts.silent)) _epePersistUi();
           Object.values(rpTabEls).forEach(t => {
             t._active=(t._id===id);
@@ -12186,26 +9404,178 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             t.style.position    = "relative";
             t.style.zIndex      = t._active ? "2" : "1";
           });
-          // Media bar: show on tabs with image/video support; hide on others
-          const showMediaToggle = _MEDIA_TABS.has(id);
-          const showWfBtn       = _WORKFLOW_TABS.has(id);
-          rpMediaBar.style.display = (showMediaToggle || showWfBtn) ? "flex" : "none";
-          rpMediaImgBtn.style.display = showMediaToggle ? "" : "none";
-          rpMediaVidBtn.style.display = showMediaToggle ? "" : "none";
-          rpGetWfBtn.style.display    = showWfBtn ? "" : "none";
-          // When switching away from a media tab reset Get Workflow button state
-          if (!showWfBtn) _setGetWfBtn(false, null);
           _renderRpBody();
-          // Opening a browse-capable source lands on its default feed. Only
-          // auto-load the first time (empty results) so returning to the tab
-          // keeps whatever the user was already looking at.
-          if (id === "civitai" && !_civState.loading && _civState.results.length === 0) {
-            requestAnimationFrame(() => _civDoSearch());
-          } else if (id === "genur" && !_genurState.loading && _genurState.results.length === 0) {
-            requestAnimationFrame(() => _genurDoSearch());
-          }
         };
         Object.values(rpTabEls).forEach(t => { t.onclick=()=>_setRpTab(t._id); });
+
+        // ── Boxes ────────────────────────────────────────────────────────
+        // ONE canvas for all prompt tabs: it loads the active tab's layout and
+        // hands every change back. The layouts live with the tabs, which publish
+        // _epeBoxes on the node (get/set/list, see _buildPromptTabs).
+        const rpBoxesPanel = document.createElement("div");
+        rpBoxesPanel.style.cssText =
+          "flex:1 0 auto;min-height:480px;height:100%;display:flex;flex-direction:column;gap:4px;padding:4px 6px 6px;box-sizing:border-box;";
+        const _boxesBar = document.createElement("div");
+        _boxesBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex-shrink:0;font-size:10px;color:#8ba5be;";
+        const _boxesSend = document.createElement("input");
+        _boxesSend.type = "checkbox"; _boxesSend.style.margin = "0";
+        const _boxesSendLbl = document.createElement("label");
+        _boxesSendLbl.title = "On Run, replace the boxes and picture size in the Stagehand node with those of the current prompt tab";
+        _boxesSendLbl.style.cssText = "display:flex;gap:4px;align-items:center;cursor:pointer;white-space:nowrap;";
+        _boxesSendLbl.appendChild(_boxesSend);
+        _boxesSendLbl.appendChild(document.createTextNode("Send on Run"));
+        const _boxesCopy = document.createElement("select");
+        _boxesCopy.title = "Replace the boxes of this prompt tab with a copy. Undo brings the old ones back.";
+        _boxesCopy.style.cssText =
+          "margin-left:auto;max-width:150px;background:#0b0f15;border:1px solid #1c2431;border-radius:3px;color:#c2cddb;font-size:10px;padding:2px 4px;font-family:inherit;";
+        const _boxesNote = document.createElement("div");
+        _boxesNote.style.cssText = "font-size:10px;line-height:1.4;color:#d8b46a;flex-shrink:0;";
+        _boxesBar.appendChild(_boxesSendLbl); _boxesBar.appendChild(_boxesCopy);
+        rpBoxesPanel.appendChild(_boxesBar); rpBoxesPanel.appendChild(_boxesNote);
+        const _boxesTarget = () => _epeFindCanvasNode(_epeOwnerNode).node || null;
+        let _boxesCanvas = null;
+        const _boxesStatus = () => {
+          const hit = _epeFindCanvasNode(_epeOwnerNode);
+          const off = !!((_epeOwnerNode && _epeOwnerNode.properties) || {}).epe_boxes_off;
+          _boxesSend.checked = !off;
+          _boxesNote.textContent =
+            !_boxesCanvas ? "Drawing boxes needs an up-to-date ComfyUI-Stagehand. Install or update it, then restart ComfyUI and reload this page."
+            : hit.node ? ""
+            : hit.reason === "many" ? "There are several Stagehand nodes. Add the Scene field of the right one as a wireless target."
+            : "No Stagehand node in this workflow yet, so the boxes are not sent anywhere.";
+          _boxesNote.style.display = _boxesNote.textContent ? "" : "none";
+          _boxesBar.style.display = _boxesCanvas ? "flex" : "none";
+        };
+        // Load the active tab's layout. Called when the panel opens and whenever
+        // the active tab changes; skipped while the panel is closed.
+        const _boxesShow = () => {
+          if (_rpActive !== "boxes") return;
+          if (!_boxesCanvas && window.stagehand && typeof window.stagehand.embed === "function") {
+            _boxesCanvas = window.stagehand.embed({
+              target: _boxesTarget,
+              onChange: (layout) => { if (_epeOwnerNode && _epeOwnerNode._epeBoxes) _epeOwnerNode._epeBoxes.set(layout); },
+            });
+            _boxesCanvas.element.style.flex = "1 1 0";
+            _boxesCanvas.element.style.minHeight = "0";
+            rpBoxesPanel.appendChild(_boxesCanvas.element);
+          }
+          _boxesStatus();
+          const tabs = _epeOwnerNode && _epeOwnerNode._epeBoxes;
+          if (_boxesCanvas) _boxesCanvas.load(tabs ? tabs.get() : null);
+        };
+        _boxesSend.onchange = () => {
+          if (!_epeOwnerNode) return;
+          if (!_epeOwnerNode.properties) _epeOwnerNode.properties = {};
+          if (_boxesSend.checked) delete _epeOwnerNode.properties.epe_boxes_off;
+          else _epeOwnerNode.properties.epe_boxes_off = true;
+        };
+        // The list is built when it is opened: tabs and nodes come and go.
+        const _boxesCopyFill = () => {
+          _boxesCopy.replaceChildren(new Option("Copy boxes from\u2026", ""));
+          if (_boxesTarget()) _boxesCopy.add(new Option("Stagehand node", "node"));
+          const tabs = _epeOwnerNode && _epeOwnerNode._epeBoxes;
+          (tabs ? tabs.list() : []).forEach(t => _boxesCopy.add(new Option(t.label, String(t.index))));
+        };
+        _boxesCopyFill();
+        ["pointerdown", "focus"].forEach(ev => _boxesCopy.addEventListener(ev, _boxesCopyFill));
+        _boxesCopy.onchange = () => {
+          const from = _boxesCopy.value;
+          let layout = null;
+          if (from === "node") {
+            const c = _boxesTarget() && _boxesTarget().mossCanvas;
+            if (c) layout = { canvas: JSON.parse(c.getValue()), width: c.size[0], height: c.size[1] };
+          } else if (from !== "") {
+            layout = _epeOwnerNode._epeBoxes.get(Number(from));
+          }
+          _boxesCopy.value = "";
+          if (layout && _boxesCanvas) _boxesCanvas.replace(layout);
+        };
+        if (_epeOwnerNode) {
+          _epeOwnerNode._epeBoxesShow = _boxesShow;
+          const _pd = _epeOwnerNode._epeDispose;
+          _epeOwnerNode._epeDispose = () => {
+            try { _pd && _pd(); } catch (_e) {}
+            try { if (_boxesCanvas) _boxesCanvas.dispose(); } catch (_e) {}
+          };
+        }
+
+        // ── Replace ──────────────────────────────────────────────────────
+        const rpReplacePanel = document.createElement("div");
+        rpReplacePanel.style.cssText =
+          "display:flex;flex-direction:column;gap:8px;padding:8px;font-size:11px;line-height:1.5;color:#8ba5be;";
+        const _rplInput = (label) => {
+          const l = document.createElement("label");
+          l.textContent = label;
+          const i = document.createElement("input");
+          i.type = "text"; i.spellcheck = false;
+          i.style.cssText =
+            "display:block;width:100%;box-sizing:border-box;margin-top:3px;background:#0b0f15;border:1px solid #28364a;" +
+            "border-radius:4px;color:#dce6f2;font-size:12px;padding:6px 8px;outline:none;font-family:inherit;";
+          i.onfocus = () => { i.style.borderColor = "#6db8e8"; };
+          i.onblur  = () => { i.style.borderColor = "#28364a"; };
+          i.oninput = () => _rplSync();
+          i.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); _rplApply.click(); } };
+          l.appendChild(i); rpReplacePanel.appendChild(l);
+          return i;
+        };
+        const _rplFind = _rplInput("Find"), _rplWith = _rplInput("Replace with");
+        let _rplAll = false;
+        const _rplBtn = (text, title, onclick) => {
+          const b = document.createElement("button");
+          b.type = "button"; b.textContent = text; b.title = title; b.onclick = onclick;
+          b.style.cssText =
+            "flex:1;font-size:11px;font-family:inherit;padding:5px 8px;cursor:pointer;border-radius:4px;" +
+            "background:rgba(109,184,232,0.05);border:1px solid rgba(109,184,232,0.2);color:#8ba5be;";
+          return b;
+        };
+        const _rplScope = document.createElement("div");
+        _rplScope.style.cssText = "display:flex;gap:4px;";
+        const _rplHere = _rplBtn("Current tab", "Only the prompt tab you are on", () => { _rplAll = false; _rplSync(); });
+        const _rplEvery = _rplBtn("All tabs", "Every prompt tab", () => { _rplAll = true; _rplSync(); });
+        _rplScope.append(_rplHere, _rplEvery);
+        const _rplNote = document.createElement("div");
+        _rplNote.setAttribute("role", "status");
+        const _rplSay = (msg, undo) => {
+          _rplNote.textContent = msg;
+          if (!undo) return;
+          const u = document.createElement("span");
+          u.textContent = "Undo";
+          u.style.cssText = "margin-left:8px;color:#a8d6f5;text-decoration:underline;cursor:pointer;";
+          u.onclick = () => {
+            const missed = undo();
+            _rplSay(missed ? "Undone, except in " + missed + (missed === 1 ? " tab that has" : " tabs that have") + " changed since." : "Undone.");
+          };
+          _rplNote.appendChild(u);
+        };
+        const _rplApply = _rplBtn("Apply", "Replace every match", () => {
+          const find = _rplFind.value.trim(), repl = _rplWith.value.trim();
+          if (!find || !repl || !_epeOwnerNode || !_epeOwnerNode._epeReplaceText) return;
+          const r = _epeOwnerNode._epeReplaceText(find, repl, _rplAll);
+          const n = r.prompts + r.boxes;
+          _rplSay(
+            (n ? "Replaced " + r.prompts + " in " + (_rplAll ? "the prompts" : "the prompt") + " and " + r.boxes + " in box texts."
+               : r.skipped.length && !_rplAll ? "" : "\u201c" + find + "\u201d was not found.") +
+            (r.skipped.length ? " Skipped " + r.skipped.join(", ") + ": accept or discard the AI result there first." : ""),
+            n ? r.undo : null);
+        });
+        const _rplSync = () => {
+          [[_rplHere, !_rplAll], [_rplEvery, _rplAll]].forEach(([b, on]) => {
+            b.setAttribute("aria-pressed", String(on));
+            b.style.background  = on ? "rgba(109,184,232,0.22)" : "rgba(109,184,232,0.05)";
+            b.style.borderColor = on ? "rgba(140,200,240,0.65)" : "rgba(109,184,232,0.2)";
+            b.style.color       = on ? "#c2e2f8" : "#8ba5be";
+          });
+          _rplApply.disabled = !_rplFind.value.trim() || !_rplWith.value.trim();
+          _rplApply.style.opacity = _rplApply.disabled ? "0.45" : "1";
+          _rplApply.style.cursor = _rplApply.disabled ? "default" : "pointer";
+        };
+        _rplApply.style.flex = "none";
+        _rplApply.style.color = "#c2e2f8";
+        const _rplHint = document.createElement("div");
+        _rplHint.textContent = "Whole words only, upper and lower case must match. LoRAs stay as they are.";
+        _rplHint.style.cssText = "font-size:10px;color:#6f859b;";
+        rpReplacePanel.append(_rplScope, _rplApply, _rplNote, _rplHint);
+        _rplSync();
 
         // ── Render body ──────────────────────────────────────────────────
         const _renderRpBody = () => {
@@ -12234,9 +9604,19 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           try { if (rpList && rpList._openTA && rpList._openTA._epeReleaseOutside) rpList._openTA._epeReleaseOutside(); } catch (_e) {}
           try { if (rpList) rpList._openTA = null; } catch (_e) {}
           rpBody.innerHTML="";
-          if(_rpActive==="civitai"){   rpBody.appendChild(rpCivPanel);      return; }
-          if(_rpActive==="genur"){     rpBody.appendChild(rpGenurPanel);    return; }
-          if(_rpActive==="workflows"){ rpBody.appendChild(rpWorkflowPanel); return; }
+          if(_rpActive==="enhance"){
+            rpBody.appendChild(actionPane);
+            return;
+          }
+          if(_rpActive==="boxes"){
+            rpBody.appendChild(rpBoxesPanel);
+            _boxesShow();
+            return;
+          }
+          if(_rpActive==="replace"){
+            rpBody.appendChild(rpReplacePanel);
+            return;
+          }
           if(_rpActive==="instruct"){
             rpBody.appendChild(rpInstructPanel);
             _ieShowPane(_iePane);
@@ -12545,9 +9925,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
         // ── Assemble right panel ─────────────────────────────────────────
         rightPanel.appendChild(rpTabs);
-        rightPanel.appendChild(rpMediaBar);
         rightPanel.appendChild(rpBody);
-        _setRpTab("favorites");
+        _setRpTab("enhance");
 
         // Wire Save Snippet toolbar button (declared above in toolbar)
         saveSnippetBtn.onclick = () => {
@@ -12568,7 +9947,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         bodyWrap.appendChild(leftPane);
 
         // ── Draggable divider — resize the Library column ────────────────
-        const LIB_MIN_W = 220, LIB_MAX_W = 620, LIB_DEFAULT_W = 300;
+        const LIB_MIN_W = 220, LIB_MAX_W = 2000, LIB_DEFAULT_W = 300;
         // Publishes the current column width on the root element for code in the
         // onNodeCreated scope. It no longer drives the node's minimum width —
         // that is fixed at the editor floor, because a minimum that moved with
@@ -12581,14 +9960,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             const w = _libCollapsed ? 0 : (parseInt(rightPanel.style.width, 10) || LIB_DEFAULT_W);
             const root = _epeRootEl();
             if (root) root._epeLibW = w;
-          } catch (_e) {}
-        };
-        // Same signal for the Transform rail, so the node's minimum width can
-        // drop when the rail is collapsed instead of always reserving room.
-        const _publishRailW = (w) => {
-          try {
-            const root = _epeRootEl();
-            if (root) root._epeRailW = Math.max(0, w | 0);
           } catch (_e) {}
         };
         // Ask the node to widen if a just-expanded column left it under its
@@ -12693,8 +10064,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // Deliberately NOT measured from content. The Library's scrollWidth is
         // whatever its image results happen to be, which is enormous and has
         // nothing to do with a sensible column width — measuring it made the
-        // panel balloon every time something reopened it. The rail and the
-        // tuning block do measure, because their content has a real intrinsic
+        // panel balloon every time something reopened it. The tuning
+        // block does measure, because its content has a real intrinsic
         // size; this one has a designed width instead.
         const _libOpenW = () => {
           const props = (_epeOwnerNode && _epeOwnerNode.properties) || {};
@@ -12725,7 +10096,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           }
           rightPanel.style.overflow = "hidden";
           libHandle.textContent = _libCollapsed ? "‹" : "›";
-          libHandle.title = _libCollapsed ? "Show the Library panel" : "Collapse the Library panel";
+          libHandle.title = _libCollapsed ? "Show the side panel (Enhance, Favorites, Snippets, Instruct Edit)" : "Collapse the side panel";
           _publishLibW();
           // Mid-drag this runs on every pointermove; persisting there would write
           // node.properties dozens of times a second and mark the graph dirty on
@@ -12740,7 +10111,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _libSetCollapsed(!_libCollapsed);
         });
         libGrip.appendChild(libHandle);
-        libHandle.title = "Collapse the Library panel";
+        libHandle.title = "Collapse the side panel";
 
         bodyWrap.appendChild(libGrip);
         bodyWrap.appendChild(rightPanel);
@@ -12773,25 +10144,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _libFitRO.observe(bodyWrap);
         } catch (_e) {}
 
-        // ─────────────────────────────────────────────────────────────────
-        // Style strip — UI scaffolding only
-        // ─────────────────────────────────────────────────────────────────
-        // 8 style presets + 6 texture sliders + global Reset. Self-contained
-        // local state; not persisted, not yet wired into runAiAction.
-        // Wiring into AI generation comes in later phases.
-
-        // Inject slider stylesheet once per page. ComfyUI's CSS resets the
-        // native slider appearance, so `accent-color` alone doesn't draw a
-        // visible thumb — we need explicit ::-webkit-slider-thumb /
-        // ::-moz-range-thumb rules, which can't be done inline. The `.edited`
-        // class darkens the thumb + track so off-middle sliders read at a
-        // glance, matching the label and per-slider reset-icon treatment.
-        if (!document.getElementById("epe-style-slider-css")) {
-          const _epeSliderCss = document.createElement("style");
-          _epeSliderCss.id = "epe-style-slider-css";
-          _epeSliderCss.textContent = `
-            /* Flag Words click-to-locate: make the textarea selection clearly
-               visible against the dark theme (browser default is near-invisible). */
+        // Flag Words click-to-locate: make the textarea selection clearly
+        // visible against the dark theme (browser default is near-invisible).
+        if (!document.getElementById("epe-prompt-selection-css")) {
+          const _selCss = document.createElement("style");
+          _selCss.id = "epe-prompt-selection-css";
+          _selCss.textContent = `
             textarea.epe-prompt::selection {
               background: rgba(226,168,75,0.45);
               color: #fff;
@@ -12800,576 +10158,24 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               background: rgba(226,168,75,0.45);
               color: #fff;
             }
-            input.epe-style-slider {
-              flex: 1 !important; min-width: 24px !important;
-              -webkit-appearance: none !important;
-              -moz-appearance: none !important;
-              appearance: none !important;
-              background: transparent !important;
-              height: 14px !important;
-              cursor: pointer !important;
-              margin: 0 !important;
-              padding: 0 !important;
-              outline: none !important;
-              border: none !important;
-              --fill: 50%;
-            }
-            input.epe-style-slider { -webkit-appearance: none !important; appearance: none !important; }
-            input.epe-style-slider::-webkit-slider-runnable-track {
-              height: 2px !important; border-radius: 1px !important; border: none !important;
-              background: linear-gradient(to right, #6db8e8 var(--fill), rgba(109,184,232,0.15) var(--fill)) !important;
-            }
-            input.epe-style-slider::-moz-range-track {
-              height: 2px !important; border-radius: 1px !important; border: none !important;
-              background: rgba(109,184,232,0.15) !important;
-            }
-            input.epe-style-slider::-moz-range-progress {
-              height: 2px !important; border-radius: 1px !important; background: #6db8e8 !important;
-            }
-            input.epe-style-slider::-webkit-slider-thumb {
-              -webkit-appearance: none !important;
-              appearance: none !important;
-              width: 11px !important; height: 11px !important;
-              border-radius: 50% !important;
-              background: #0f141c !important;
-              margin-top: -4.5px !important;
-              cursor: pointer !important;
-              border: 1.5px solid #8cc8f0 !important;
-              transition: border-color 0.12s, transform 0.08s !important;
-            }
-            input.epe-style-slider::-webkit-slider-thumb:hover {
-              border-color: #c2e2f8 !important; transform: scale(1.12) !important;
-            }
-            input.epe-style-slider::-moz-range-thumb {
-              width: 11px !important; height: 11px !important;
-              border-radius: 50% !important;
-              background: #0f141c !important;
-              cursor: pointer !important;
-              border: 1.5px solid #8cc8f0 !important;
-              transition: border-color 0.12s, transform 0.08s !important;
-            }
-            input.epe-style-slider::-moz-range-thumb:hover {
-              border-color: #c2e2f8 !important; transform: scale(1.12) !important;
-            }
-            input.epe-style-slider.edited::-webkit-slider-thumb { border-color: #c2e2f8 !important; }
-            input.epe-style-slider.edited::-moz-range-thumb     { border-color: #c2e2f8 !important; }
-            input.epe-style-slider:focus { outline: none !important; }
           `;
-          document.head.appendChild(_epeSliderCss);
+          document.head.appendChild(_selCss);
         }
 
-        const STYLE_OPTIONS = [
-          { id: "default",        label: "Default" },
-          { id: "midjourney",     label: "Midjourney" },
-          { id: "dalle",          label: "DALL-E" },
-          { id: "gemini",         label: "Gemini" },
-          { id: "meta",           label: "Meta" },
-          { id: "photorealistic", label: "Photorealistic" },
-          { id: "cinematic",      label: "Cinematic" },
-          { id: "anime",          label: "Anime" },
-          { id: "conceptArt",     label: "Concept art" },
-        ];
-
-        const SLIDER_DEFS = [
-          { id: "creativity",  label: "Creativity",       tooltip: "How wild the LLM's word choices are.\nLow: predictable, safe vocabulary.\nHigh: surprising, unexpected words." },
-          { id: "length",      label: "Length / Density", tooltip: "How long and detailed the output prompt is.\nLow: terse, ~50\u2013100 words.\nHigh: expansive, ~260\u2013300 words." },
-          { id: "focus",       label: "Focus",            tooltip: "How tightly the LLM sticks to your subject.\nLow: wanders into related ideas.\nHigh: stays strictly on subject, no tangents." },
-          { id: "variability", label: "Variability",      tooltip: "How much the output changes between runs.\nLow (0\u201310): same result every time (fixed seed).\nHigh: fresh vocabulary on each call." },
-          { id: "boldness",    label: "Boldness",         tooltip: "How dramatic the LLM's stylistic choices are.\nLow: gentle refinements, preserves tone.\nHigh: bold leaps, dramatic stylistic shifts." },
-          { id: "subjectGrip", label: "Subject grip",     tooltip: "How literally the LLM preserves named subjects.\nLow: may metaphorize or transform subjects.\nHigh: keep all named entities exactly as written." },
-        ];
-
-        // ── style addendums + slider→Ollama mapping ───────
-        // Distinctive markers around the prepended block let us self-heal
-        // if the user's customised system prompt has a stale block embedded
-        // or an orphaned start/end marker.
-        const STYLE_ADDENDUM_START = "=====VISUAL STYLE TARGET=====";
-        const STYLE_ADDENDUM_END   = "=====END STYLE TARGET=====";
-
-        // Per-style addendum text. Prepended to the base system prompt to
-        // bias the LLM toward each service's visual signature when generating
-        // image prompts. Default = no addendum.
-        const STYLE_ADDENDUMS = {
-          midjourney:
-"STYLE TARGET: Midjourney's signature look — painterly, atmospheric, dramatically lit, deeply saturated, more beautiful than reality. Favor fine-art and atmosphere vocabulary over clinical camera specs. Example opening: \"A luminous digital painting of <subject>, volumetric golden light breaking through mist...\"",
-
-          dalle:
-"STYLE TARGET: DALL-E 3's signature look — clean, friendly, illustration-leaning, softly lit, vibrant but harmonious, uncluttered staging. Example opening: \"A polished storybook illustration of <subject>, soft directional light and warm harmonious color...\"",
-
-          gemini:
-"STYLE TARGET: Imagen's signature look — clean photographic realism, natural plausible light, neutral color, sharp focus, literal framing. Example opening: \"A sharp documentary photograph of <subject> in natural daylight...\"",
-
-          meta:
-"STYLE TARGET: Meta Imagine's signature look — cinematic but grounded, warm golden-hour light, gentle bokeh, natural texture, softly dreamy. Example opening: \"A warm golden-hour photograph of <subject>, soft directional light and gentle background blur...\"",
-
-          photorealistic:
-"STYLE TARGET: strict photographic realism — a real photograph on real equipment. Lead with lens, aperture, film stock or sensor character, and lighting setup. Include skin texture, fabric grain, surface imperfections, real-world physics. Example opening: \"An 85mm f/1.8 portrait of <subject> on Kodak Portra 400, Rembrandt key light...\"",
-
-          cinematic:
-"STYLE TARGET: cinematic film grammar — anamorphic lens character, graded palettes, motivated lighting, intentional framing, film grain. Reference cinematographers where evocative. Example opening: \"An anamorphic film still of <subject>, teal-orange grade, motivated practicals in the background...\"",
-
-          anime:
-"STYLE TARGET: anime and stylized Japanese illustration — cel-shaded surfaces, clean line work, expressive character design. Reference studios where apt (Ghibli nature, KyoAni character detail, Madhouse action). Example opening: \"A cel-shaded anime key visual of <subject>, clean line art and gradient dusk sky...\"",
-
-          conceptArt:
-"STYLE TARGET: production concept art — loose exploratory painting, strong silhouette, mood-board energy, unfinished edges. Reference concept artists where helpful (Syd Mead tech, Frazetta power). Example opening: \"A loose digital concept painting of <subject>, strong silhouette against a glowing sky, visible brushwork...\"",
-        };
-
-        // Per-style recommended slider defaults (0-100). Picking a style snaps
-        // all 6 sliders to these values, then user can tweak from there.
-        const STYLE_SLIDER_DEFAULTS = {
-          default:        { creativity: 50, length: 50, focus: 50, variability: 50, boldness: 50, subjectGrip: 50 },
-          midjourney:     { creativity: 70, length: 70, focus: 40, variability: 60, boldness: 70, subjectGrip: 40 },
-          dalle:          { creativity: 55, length: 55, focus: 60, variability: 50, boldness: 45, subjectGrip: 60 },
-          gemini:         { creativity: 40, length: 50, focus: 70, variability: 45, boldness: 30, subjectGrip: 75 },
-          meta:           { creativity: 50, length: 60, focus: 60, variability: 50, boldness: 45, subjectGrip: 60 },
-          photorealistic: { creativity: 35, length: 65, focus: 75, variability: 40, boldness: 25, subjectGrip: 80 },
-          cinematic:      { creativity: 65, length: 70, focus: 50, variability: 55, boldness: 65, subjectGrip: 55 },
-          anime:          { creativity: 65, length: 55, focus: 60, variability: 60, boldness: 60, subjectGrip: 65 },
-          conceptArt:     { creativity: 80, length: 70, focus: 40, variability: 70, boldness: 80, subjectGrip: 30 },
-        };
-
-        // Strip any existing style addendum block from a system prompt. Handles
-        // four cases: both markers present, only start, only end (header
-        // accidentally removed by user), or neither.
-        const _stripStyleAddendum = (text) => {
-          if (!text) return text;
-          const startIdx = text.indexOf(STYLE_ADDENDUM_START);
-          const endIdx   = text.indexOf(STYLE_ADDENDUM_END);
-          if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-            return (text.substring(0, startIdx) + text.substring(endIdx + STYLE_ADDENDUM_END.length)).trim();
-          } else if (startIdx !== -1) {
-            return text.substring(0, startIdx).trim();
-          } else if (endIdx !== -1) {
-            return text.substring(endIdx + STYLE_ADDENDUM_END.length).trim();
-          }
-          return text;
-        };
-
-        // Build slider-driven modifier text. Only sliders away from their
-        // neutral middle generate text; mid-range sliders contribute nothing.
-        const _composeSliderModifiers = () => {
-          const mods = [];
-          const len = _sliderValues.length;
-          if      (len <= 25) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: keep the output terse, roughly 50\u2013100 words.");
-          else if (len <= 49) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: around 100\u2013160 words.");
-          else if (len >= 76) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: richly detailed, 260\u2013300 words.");
-          else if (len >= 51) mods.push("WORD COUNT OVERRIDE — this replaces any word-count target above: expansive, around 200\u2013260 words.");
-
-          const foc = _sliderValues.focus;
-          if      (foc <= 30) mods.push("Feel free to explore tangential ideas related to the subject.");
-          else if (foc >= 70) mods.push("Stay tightly focused on the subject as given. Do not wander into related ideas.");
-
-          const bld = _sliderValues.boldness;
-          if      (bld <= 25) mods.push("Make gentle, refined changes. Preserve the existing tone.");
-          else if (bld >= 75) mods.push("Make bold, dramatic stylistic choices where they enhance the result.");
-
-          const sg = _sliderValues.subjectGrip;
-          if      (sg <= 30) mods.push("SUBJECT FIDELITY OVERRIDE — this unlocks the LOCKED layer above: named subjects are no longer word-for-word, and you may metaphorize or transform them if the result is more evocative. The invention quota still applies.");
-          else if (sg >= 70) mods.push("SUBJECT FIDELITY — the LOCKED layer is absolute: named subjects, counts, locations and entities appear exactly as the user wrote them, no substitutions and no synonyms. This tightens the LOCKED layer only — everything outside it is still yours to reword freshly, and the invention quota still applies.");
-
-          return mods.join("\n");
-        };
-
-        // Compose final system prompt:
-        //   1. Strip any stale addendum block from the base prompt
-        //   2. Prepend the active style's addendum (skipped for Default)
-        //   3. Append slider-driven modifier text (skipped if none apply)
-        // Own keys only, and only strings. `_styleActive` comes from
-        // node.properties — a shared, hand-editable file — and STYLE_ADDENDUMS
-        // is a plain object literal, so "constructor" returned Object's
-        // constructor: truthy, and "function Object() { [native code] }" was
-        // prepended to every system prompt inside a STYLE TARGET block while
-        // the UI still read "Default". "toString", "valueOf" and "__proto__"
-        // do the same.
-        const _styleAddendum = (id) =>
-          (typeof id === "string" &&
-           Object.prototype.hasOwnProperty.call(STYLE_ADDENDUMS, id) &&
-           typeof STYLE_ADDENDUMS[id] === "string") ? STYLE_ADDENDUMS[id] : "";
-
-        const _composeSystemPromptForStyle = (basePrompt) => {
-          const cleaned = _stripStyleAddendum(basePrompt) || "";
-          let result = cleaned;
-          const _add = _styleAddendum(_styleActive);
-          if (_styleActive !== "default" && _add) {
-            const block = STYLE_ADDENDUM_START + "\n" + _add + "\n" + STYLE_ADDENDUM_END;
-            result = block + "\n\n" + cleaned;
-          }
-          // Unknown style id (another build, hand-edited workflow): no
-          // STYLE TARGET block was written above, so the OVERRIDE paragraph
-          // must not go out referencing one.
-          if (_styleOverride && _styleActive !== "default" && _add) {
-            result = result + "\n\nAESTHETIC OVERRIDE — the STYLE TARGET above REPLACES the source's aesthetic. This relaxes SUBJECT FIDELITY for aesthetic language only: discard the source's rendering style, medium, lighting, and global color grade, and re-render the scene fully in the style target. PRESERVE unchanged: subjects, counts, poses, actions, scene layout, and named objects with their identity colors — a red bicycle stays red, expressed in the target style's idiom.";
-          }
-          const mods = _composeSliderModifiers();
-          if (mods) result = result + "\n\n" + mods;
-          return result;
-        };
-
-        // Map current slider values to an Ollama options object. Phase 4 mapping:
-        // each slider owns exactly one sampling lever, so no slider can silently
-        // cancel part of another. Neutral (50) sits close to Ollama's own stock
-        // sampling rather than well below it.
-        //   creativity → temperature (0.55–1.20)   50 → 0.875
-        //   length     → num_predict (200–800)
-        //   focus      → top_p (0.98–0.78), top_k (100–40)   50 → 0.88 / 70
-        //   variability→ repeat_penalty (1.00–1.15), repeat_last_n,
-        //                seed (fixed 42 at <=10, else random)
-        //   boldness   → min_p (0.06–0.00)   50 → 0.03
-        //   subjectGrip→ system prompt modifier only (no sampling param)
-        //
-        // Phase 3 sent presence_penalty, which is not an Ollama parameter — it was
-        // silently discarded, leaving Variability inert apart from the seed pin.
-        // repeat_penalty / repeat_last_n are the supported repetition controls.
-        // Phase 3 also took top_p as min(creativity term, focus term); at Focus >= 50
-        // the focus term always won, so Creativity's top_p contribution never applied.
-        // Focus now owns top_p outright.
-        const _composeOllamaOpts = () => {
-          const cr = _sliderValues.creativity;
-          const ln = _sliderValues.length;
-          const fc = _sliderValues.focus;
-          const vb = _sliderValues.variability;
-          const bd = _sliderValues.boldness;
-
-          const temperature = +(0.55 + (cr / 100) * 0.65).toFixed(3);
-          const top_p = +(0.98 - (fc / 100) * 0.20).toFixed(3);
-          const top_k = Math.round(100 - (fc / 100) * 60);
-          const num_predict = Math.round(200 + (ln / 100) * 600);
-          const seed = (vb <= 10) ? 42 : -1;
-          const repeat_penalty = +(1.00 + (vb / 100) * 0.15).toFixed(3);
-          const repeat_last_n = vb > 50 ? 256 : 64;
-          const min_p = +(0.06 - (bd / 100) * 0.06).toFixed(3);
-
-          return { temperature, top_p, top_k, num_predict, min_p, seed,
-                   repeat_penalty, repeat_last_n };
-        };
-        // ─────────────────────────────────────────────────────────────────
-
-        // Phase 1 state — local only, not persisted.
-        const _sliderValues = {};
-        SLIDER_DEFS.forEach(d => { _sliderValues[d.id] = 50; });
-
-        // Persist style tuning (style, override, sliders) into node.properties so
-        // it survives refresh/restart like the prompt does.
-        const _epePersistStyle = () => {
-          if (!_epeOwnerNode) return;
-          if (!_epeOwnerNode.properties) _epeOwnerNode.properties = {};
-          try {
-            _epeOwnerNode.properties.epe_style = {
-              style: _styleActive,
-              override: _styleOverride,
-              sliders: { ..._sliderValues },
-            };
-          } catch (_e) {}
-        };
-
-        // Keep the vision backend informed of the active style + safe sliders
-        // (length, focus). Creativity/boldness/subject-grip are intentionally
-        // NOT sent — they invite hallucination in faithful captioning.
-        // Also claims the vision singleton for THIS editor. It is called from
-        // the style-strip handlers as before, and now immediately before every
-        // vision run as well — without that, the bridge was whatever the last
-        // node whose strip was touched had left behind, and a second EPE node
-        // in the graph silently captioned in the wrong style.
+        // Claim the vision singleton for THIS editor. Called immediately before
+        // every vision run, so results land in the node that asked. The bridge
+        // carries the backend's neutral style values; the controls that used to
+        // change them are gone.
         const _syncVisionStyleBridge = () => {
           try {
             _epeOllamaVision.claim(WIN_ID, {
-              style: _styleActive,
-              lengthSlider: _sliderValues.length,
-              focusSlider: _sliderValues.focus,
-              styleOverride: (typeof _styleOverride !== "undefined") ? _styleOverride : false,
+              style: "default", lengthSlider: 50, focusSlider: 50, styleOverride: false,
             });
           } catch (_e) {}
         };
 
-        // Strip layout: dropdown | reset button | 2×3 slider grid.
-        // The dashed border-bottom separates the strip (config) from
-        // the toolbar (run) inside the aiZone.
-        const styleStrip = document.createElement("div");
-        styleStrip.style.cssText = `
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          padding: 10px 12px;
-        `;
-        const styleCtrlRow = document.createElement("div");
-        styleCtrlRow.style.cssText = "display:flex;gap:10px;align-items:stretch;";
-
-        // ── Style dropdown ──
-        const styleDdWrap = document.createElement("div");
-        styleDdWrap.style.cssText = `
-          position: relative;
-          display: flex;
-          flex-direction: column;
-          justify-content: center;
-          gap: 3px;
-          padding: 8px 12px;
-          min-width: 130px;
-          background: #1c2431;
-          border: 1px solid #31415a;
-          border-radius: 4px;
-          cursor: pointer;
-          user-select: none;
-          transition: border-color 0.12s;
-        `;
-        styleDdWrap.onmouseenter = () => { styleDdWrap.style.borderColor = "#5b6b7e"; };
-        styleDdWrap.onmouseleave = () => { styleDdWrap.style.borderColor = "#31415a"; };
-
-        const styleDdLabel = document.createElement("span");
-        styleDdLabel.textContent = "Style";
-        styleDdLabel.style.cssText = "font-size: 10px; color: #7a8a9c;";
-
-        const styleDdValueRow = document.createElement("span");
-        styleDdValueRow.style.cssText = "display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;";
-
-        const styleDdValueText = document.createElement("span");
-        styleDdValueText.textContent = "Default";
-
-        const styleDdChevron = document.createElement("span");
-        styleDdChevron.style.cssText = "display: inline-block; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor;";
-
-        styleDdValueRow.appendChild(styleDdValueText);
-        styleDdValueRow.appendChild(styleDdChevron);
-        styleDdWrap.appendChild(styleDdLabel);
-        styleDdWrap.appendChild(styleDdValueRow);
-
-        const _updateStyleVisual = () => {
-          const opt = STYLE_OPTIONS.find(o => o.id === _styleActive);
-          styleDdValueText.textContent = opt ? opt.label : "Default";
-          if (_styleActive === "default") {
-            styleDdValueRow.style.color = "#7a8a9c";
-            styleDdValueRow.style.fontStyle = "italic";
-          } else {
-            styleDdValueRow.style.color = "#d4dfea";
-            styleDdValueRow.style.fontStyle = "normal";
-          }
-        };
-        _updateStyleVisual();
-
-        // Menu — mounted to document.body with position:fixed so it escapes
-        // any overflow:hidden / clip-path ancestor.
-        let _styleMenu = null;
-        const _closeStyleMenu = () => {
-          if (_styleMenu && _styleMenu.parentNode) _styleMenu.parentNode.removeChild(_styleMenu);
-          _styleMenu = null;
-          document.removeEventListener("mousedown", _onStyleDocClick, true);
-        };
-        const _onStyleDocClick = (e) => {
-          if (_styleMenu && _styleMenu.contains(e.target)) return;
-          if (styleDdWrap.contains(e.target)) return;
-          _closeStyleMenu();
-        };
-        const _openStyleMenu = () => {
-          _styleMenu = document.createElement("div");
-          _styleMenu.style.cssText = `
-            position: fixed;
-            background: #1c2431;
-            border: 1px solid #31415a;
-            border-radius: 4px;
-            padding: 3px;
-            min-width: 180px;
-            z-index: 999999;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.6);
-          `;
-          STYLE_OPTIONS.forEach(opt => {
-            const item = document.createElement("div");
-            item.textContent = opt.label;
-            const isActive = (opt.id === _styleActive);
-            item.style.cssText = `padding: 5px 9px; font-size: 12px; color: ${isActive ? "#d4dfea" : "#9aaaba"}; cursor: pointer; border-radius: 3px;`;
-            if (isActive) item.style.background = "#353535";
-            item.onmouseenter = () => { if (!isActive) item.style.background = "#24303f"; };
-            item.onmouseleave = () => { if (!isActive) item.style.background = "transparent"; };
-            item.onclick = () => {
-              _styleActive = opt.id;
-              _updateStyleVisual();
-              // snap all 6 sliders to this style's recommended
-              // defaults. Existing slider edits are overridden.
-              _applyStylePresetToSliders(opt.id);
-              try { _updateOvrVisual(); } catch (_e) {}
-              _syncVisionStyleBridge();
-              _epePersistStyle();
-              _closeStyleMenu();
-            };
-            _styleMenu.appendChild(item);
-          });
-          document.body.appendChild(_styleMenu);
-          const r = styleDdWrap.getBoundingClientRect();
-          _styleMenu.style.left = r.left + "px";
-          _styleMenu.style.top  = (r.bottom + 2) + "px";
-          document.addEventListener("mousedown", _onStyleDocClick, true);
-        };
-        styleDdWrap.onclick = (ev) => {
-          ev.stopPropagation();
-          if (_styleMenu) _closeStyleMenu(); else _openStyleMenu();
-        };
-
-        // ── 6-slider grid ──
-        const sliderGrid = document.createElement("div");
-        sliderGrid.style.cssText = `display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 18px; width: 100%; box-sizing: border-box;`;
-
-        const sliderEls = {}; // id -> { wrap, label, input, resetIcon, _applyEditedVisual }
-
-        SLIDER_DEFS.forEach(def => {
-          const wrap = document.createElement("div");
-          wrap.style.cssText = "display: flex; flex-direction: column; gap: 3px; min-width: 0;";
-          if (def.tooltip) wrap.title = def.tooltip;
-
-          // Label row: label on left, value readout on right.
-          // Tabular-nums prevents the value from jittering as digits change.
-          const labelRow = document.createElement("div");
-          labelRow.style.cssText = "display: flex; align-items: baseline; gap: 8px; min-width: 0;";
-
-          const label = document.createElement("span");
-          label.textContent = def.label;
-          label.style.cssText = "font-size: 11px; color: #9aaaba; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; transition: color 0.12s;";
-
-          const valueDisplay = document.createElement("span");
-          valueDisplay.textContent = "50";
-          valueDisplay.style.cssText = "font-size: 11px; color: #5b6b7e; flex-shrink: 0; min-width: 18px; text-align: right; font-variant-numeric: tabular-nums; transition: color 0.12s;";
-
-          labelRow.appendChild(label);
-          labelRow.appendChild(valueDisplay);
-
-          const row = document.createElement("div");
-          row.style.cssText = "display: flex; align-items: center; gap: 6px;";
-
-          const input = document.createElement("input");
-          input.type = "range";
-          input.min = "0";
-          input.max = "100";
-          input.step = "1";
-          input.value = "50";
-          // class is styled by the injected stylesheet above; flex/min-width
-          // here are layout-only so each slider stretches inside its grid column.
-          input.className = "epe-style-slider";
-          // layout handled by stylesheet rule (inline cssText would override appearance in Chrome)
-
-          const resetIcon = document.createElement("span");
-          resetIcon.textContent = "↻";
-          resetIcon.title = "Reset " + def.label;
-          resetIcon.style.cssText = "font-size: 11px; color: #4e5c6e; cursor: pointer; padding: 2px 4px; opacity: 0.25; transition: opacity 0.12s, color 0.12s; flex-shrink: 0; user-select: none; line-height: 1;";
-
-          row.appendChild(input);
-          row.appendChild(resetIcon);
-          wrap.appendChild(labelRow);
-          wrap.appendChild(row);
-          sliderGrid.appendChild(wrap);
-
-          const _applyEditedVisual = () => {
-            const val = parseInt(input.value, 10);
-            const isEdited = (val !== 50);
-            // Keep the numeric readout in sync with the current value.
-            valueDisplay.textContent = String(val);
-            // Fill the track up to the thumb (webkit gradient var).
-            {
-              const _min = parseFloat(input.min || "0"), _max = parseFloat(input.max || "100");
-              const _pct = (val - _min) / (_max - _min);
-              // Thumb is 11px; usable track is inset by half a thumb each side.
-              input.style.setProperty("--fill", "calc(" + (_pct*100) + "% + " + (5.5 - _pct*11) + "px)", "important");
-            }
-            if (isEdited) {
-              label.style.color = "#d4dfea";
-              label.style.fontWeight = "500";
-              valueDisplay.style.color = "#d4dfea";
-              input.classList.add("edited");
-              resetIcon.style.opacity = "1";
-              resetIcon.style.color = "#9aaaba";
-            } else {
-              label.style.color = "#9aaaba";
-              label.style.fontWeight = "400";
-              valueDisplay.style.color = "#5b6b7e";
-              input.classList.remove("edited");
-              resetIcon.style.opacity = "0.25";
-              resetIcon.style.color = "#4e5c6e";
-            }
-          };
-
-          input.oninput = () => {
-            _sliderValues[def.id] = parseInt(input.value, 10);
-            _syncVisionStyleBridge();
-            _applyEditedVisual();
-            _epePersistStyle();
-          };
-
-          resetIcon.onclick = () => {
-            input.value = "50";
-            _sliderValues[def.id] = 50;
-            _syncVisionStyleBridge();
-            _applyEditedVisual();
-            _epePersistStyle();
-          };
-
-          sliderEls[def.id] = { wrap, label, input, resetIcon, _applyEditedVisual };
-        });
-
-        // shared helper for snapping sliders to a style's
-        // recommended defaults. Used by both the dropdown-pick handler and
-        // the main Reset button (Reset = snap to "default" preset).
-        const _applyStylePresetToSliders = (styleId) => {
-          // Same reason as _EPE_STYLE_POOL_RULES: a bare index on a
-          // prototype key returns a function, which is truthy, so the
-          // `|| .default` fallback never fired and Object.keys() of it is
-          // empty — the sliders simply did not move and nothing said why.
-          const preset = Object.prototype.hasOwnProperty.call(STYLE_SLIDER_DEFAULTS, styleId)
-            ? STYLE_SLIDER_DEFAULTS[styleId] : STYLE_SLIDER_DEFAULTS.default;
-          Object.keys(preset).forEach(sliderId => {
-            const el = sliderEls[sliderId];
-            if (!el) return;
-            el.input.value = String(preset[sliderId]);
-            _sliderValues[sliderId] = preset[sliderId];
-            el._applyEditedVisual();
-          });
-        };
-
-        // ── Aesthetic override toggle ──
-        const styleOvrWrap = document.createElement("div");
-        styleOvrWrap.title =
-          "Override source aesthetic\n\n" +
-          "OFF: aesthetics the prompt already describes (grayscale, airbrush, lighting, etc.) are preserved — the style only fills gaps.\n\n" +
-          "ON: the selected style REPLACES the prompt's rendering style, medium, lighting, and color grade. Subjects, counts, poses, actions, scene layout, and named object colors (a red bicycle stays red) are kept.\n\n" +
-          "Disabled when Style is Default.";
-        styleOvrWrap.style.cssText = `
-          display: flex;
-          flex-direction: column;
-          justify-content: center;
-          gap: 3px;
-          padding: 8px 12px;
-          background: #1c2431;
-          border: 1px solid #31415a;
-          border-radius: 4px;
-          cursor: pointer;
-          user-select: none;
-          transition: border-color 0.12s, opacity 0.12s;
-        `;
-        const styleOvrLabel = document.createElement("span");
-        styleOvrLabel.textContent = "Override";
-        styleOvrLabel.style.cssText = "font-size: 10px; color: #7a8a9c;";
-        const styleOvrState = document.createElement("span");
-        styleOvrState.style.cssText = "font-size: 12px; font-weight: 500;";
-        styleOvrWrap.appendChild(styleOvrLabel);
-        styleOvrWrap.appendChild(styleOvrState);
-        const _updateOvrVisual = () => {
-          const enabled = _styleActive !== "default";
-          styleOvrWrap.style.opacity = enabled ? "1" : "0.4";
-          styleOvrWrap.style.cursor = enabled ? "pointer" : "not-allowed";
-          styleOvrState.textContent = _styleOverride ? "On" : "Off";
-          styleOvrState.style.color = (_styleOverride && enabled) ? "#6db8e8" : "#8a9aac";
-          styleOvrWrap.style.borderColor = (_styleOverride && enabled) ? "#3a6a8e" : "#31415a";
-        };
-        styleOvrWrap.onmouseenter = () => { if (_styleActive !== "default") styleOvrWrap.style.borderColor = "#5b6b7e"; };
-        styleOvrWrap.onmouseleave = () => { _updateOvrVisual(); };
-        styleOvrWrap.onclick = () => {
-          if (_styleActive === "default") return;
-          _styleOverride = !_styleOverride;
-          _updateOvrVisual();
-          _syncVisionStyleBridge();
-          _epePersistStyle();
-        };
-        _updateOvrVisual();
-
-        // Restore hook — repaint style/override/sliders from saved properties.
         if (_epeOwnerNode) {
-          // Restore panel tab + style section open/closed.
+          // Restore panel tab + targets block open/closed.
           _epeOwnerNode._epeUiRestore = () => {
             // The Instruct-Edit thread load used to be here. It is
             // _epeThreadsRestore now, called BEFORE _epeTabRestore — see the
@@ -13378,8 +10184,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             if (!ui) return;
             // Everything below runs silent: restoring saved layout must not
             // write epe_ui back and dirty a workflow the user only opened.
-            if (ui.tab && rpTabEls[ui.tab]) _setRpTab(ui.tab, {silent:true});
-            // Tuning block: restore its height first, then its open state, so
+            // A layout saved while the actions still had their own left column
+            // names a tab from before Enhance existed. Open on Enhance once, so
+            // the buttons that used to be always visible are not simply gone.
+            const _tab = ui.enhanceTab ? ui.tab : "enhance";
+            if (_tab && Object.hasOwn(rpTabEls, _tab)) _setRpTab(_tab, {silent:true});
+            // Targets block: restore its height first, then its open state, so
             // reopening lands on the height this node was saved at.
             if (typeof ui.tuneHeight === "number" && ui.tuneHeight > 40 && ui.tuneHeight <= 1200) {
               _tuneH = ui.tuneHeight;
@@ -13387,126 +10197,13 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             if (typeof ui.styleOpen === "boolean") {
               _tuneApply(ui.styleOpen ? (_tuneH || _tuneOpenH()) : 0, true);
             }
-            if (typeof ui.libraryWidth === "number" && ui.libraryWidth >= 180 && ui.libraryWidth <= 800) {
+            if (typeof ui.libraryWidth === "number" && ui.libraryWidth >= 180 && ui.libraryWidth <= LIB_MAX_W) {
               rightPanel.style.width = ui.libraryWidth + "px";
             }
             if (ui.libraryCollapsed) _libSetCollapsed(true, undefined, true);
-            if (typeof ui.railWidth === "number" && ui.railWidth >= 40 && ui.railWidth <= 400) {
-              _railApply(ui.railWidth, true);
-            }
-            if (ui.railCollapsed) _railApply(0, true);
             _publishLibW();   // so the node's min width is right from the first frame
           };
-
-          _epeOwnerNode._epeStyleRestore = () => {
-            const st = (_epeOwnerNode.properties || {}).epe_style;
-            if (!st) return;
-            // epe_style rides in node.properties — a shared, hand-editable
-            // file. `st.style` went straight into the payload posted to
-            // /epe/ollama/generate-image, where a list or dict raises
-            // "unhashable type" out of _EPE_STYLE_POOL_RULES.get() and every
-            // caption came back HTTP 500 until the node was rebuilt. Accept
-            // only an id this build actually offers; anything else is Default.
-            _styleActive = (typeof st.style === "string" &&
-                            STYLE_OPTIONS.some(o => o.id === st.style))
-                           ? st.style : "default";
-            _styleOverride = !!st.override;
-            if (st.sliders) {
-              Object.keys(st.sliders).forEach(id => {
-                // hasOwnProperty, because sliderEls is a plain object literal
-                // and epe_style comes out of a workflow file via JSON.parse —
-                // which makes "__proto__" an OWN key, so Object.keys hands it
-                // over. `sliderEls["__proto__"]` is Object.prototype: truthy,
-                // so the `if (!el)` guard passed, and `el.input.value` threw.
-                // That throw unwound _epeStyleRestore into
-                // _epeRefreshFromProps's blanket catch, so _epeUiRestore never
-                // ran and the saved Instruct Edit threads and panel layout
-                // were silently dropped on every open of that file.
-                if (!Object.prototype.hasOwnProperty.call(sliderEls, id)) return;
-                const el = sliderEls[id];
-                if (!el || !el.input) return;
-                // Clamp: a value carried in from another build (or a
-                // hand-edited workflow) fed the sampling math directly and
-                // could produce a negative top_p / min_p.
-                const v = Number(st.sliders[id]);
-                if (!Number.isFinite(v)) return;
-                const c = Math.max(0, Math.min(100, v));
-                _sliderValues[id] = c;
-                el.input.value = String(c);
-                el._applyEditedVisual();
-              });
-            }
-            _updateStyleVisual();
-            try { _updateOvrVisual(); } catch (_e) {}
-            _syncVisionStyleBridge();
-          };
         }
-
-        styleCtrlRow.appendChild(styleDdWrap);
-        styleCtrlRow.appendChild(styleOvrWrap);
-        styleStrip.appendChild(styleCtrlRow);
-        styleStrip.appendChild(sliderGrid);
-
-        // ── collapsible Style tuning section under the editor ──
-        const styleSection = document.createElement("div");
-        styleSection.style.cssText =
-          "flex-shrink:0;background:rgba(109,184,232,0.04);" +
-          "border-top:1px solid rgba(109,184,232,0.14);";
-        const styleHdr = document.createElement("div");
-        // No longer a toggle: the divider above the block owns collapse now, the
-        // same way the Library divider owns the Library column. Cursor stays
-        // default so the bar doesn't advertise a click it no longer handles.
-        styleHdr.style.cssText =
-          "display:flex;align-items:center;gap:8px;padding:8px 12px;user-select:none;" +
-          "background:rgba(109,184,232,0.08);border:1px solid rgba(109,184,232,0.2);border-radius:8px;";
-        const styleHdrLabel = document.createElement("span");
-        styleHdrLabel.textContent = "Style tuning";
-        styleHdrLabel.style.cssText = "font-size:10px;color:#8ba5be;";
-        const styleHdrState = document.createElement("span");
-        styleHdrState.style.cssText = "font-size:10px;color:#6d849a;margin-left:auto;";
-        const styleHdrToggle = document.createElement("span");
-        styleHdrToggle.style.cssText = "font-size:9px;color:#5f7a92;";
-        styleHdr.appendChild(styleHdrLabel);
-        styleHdr.appendChild(styleHdrToggle);
-        // Compact chips: restyle the Style dropdown / Override boxes into
-        // single-line chips and pull them into the header row (mockup match).
-        styleDdWrap.style.cssText =
-          "position:relative;display:flex;align-items:center;gap:6px;padding:4px 12px;" +
-          "background:rgba(109,184,232,0.08);border:1px solid rgba(109,184,232,0.25);" +
-          "border-radius:6px;cursor:pointer;user-select:none;font-size:11px;color:#dcebf7;";
-        styleDdLabel.style.display = "none";
-        styleOvrWrap.style.cssText =
-          "display:flex;align-items:center;gap:5px;padding:4px 12px;" +
-          "background:rgba(109,184,232,0.08);border:1px solid rgba(109,184,232,0.25);" +
-          "border-radius:6px;cursor:pointer;user-select:none;font-size:11px;";
-        styleOvrLabel.style.cssText = "font-size:11px;color:#8ba5be;";
-        styleOvrState.style.cssText = "font-size:11px;font-weight:500;";
-        [styleDdWrap, styleOvrWrap].forEach(el =>
-          el.addEventListener("click", (e) => e.stopPropagation()));
-        styleHdr.appendChild(styleDdWrap);
-        styleHdr.appendChild(styleOvrWrap);
-        styleCtrlRow.style.display = "none";
-        styleHdr.appendChild(styleHdrState);
-        const styleHint = document.createElement("div");
-        styleHint.textContent =
-          "Override Off: the style only fills gaps your prompt leaves open.\n" +
-          "Override On: the style replaces your prompt's look — subjects, poses, and scene stay.";
-        styleHint.style.cssText = "font-size:10px;color:#6d849a;line-height:1.6;padding:0 12px 6px;white-space:pre-line;";
-        const styleBody = document.createElement("div");
-        styleBody.appendChild(styleHint);
-        styleBody.appendChild(styleStrip);
-        styleSection.appendChild(styleHdr);
-        styleSection.appendChild(styleBody);
-        const _updateStyleHdrState = () => {
-          styleHdrToggle.textContent = "";
-          styleHdrState.textContent = _styleOpen ? "" :
-            (STYLE_OPTIONS.find(o => o.id === _styleActive)?.label || "Default") +
-            (_styleOverride ? " · Override on" : "");
-        };
-        // styleBody is always shown; hiding is done by collapsing the whole
-        // tuning block (style tuning + wireless targets) from its divider.
-        styleBody.style.display = "";
-        _updateStyleHdrState();
         // ══ editor toolbar ═══════════════════════════════════
         // Shared popover helpers (scoped to this editor instance)
         let _epeOpenPop = null;
@@ -14354,6 +11051,29 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             // round-trips losslessly and a build with a larger MAX gets them
             // back. Reset on every restore — see _epeTabRestore.
             let _overflowTabs = _initTabs.slice(MAX);
+            // Custom tab names. Index-keyed like the tabs themselves and
+            // covering the FULL list, visible plus parked, so every splice
+            // below uses the same index the tab arrays use. "" means "no
+            // custom name" and shows as "Tab N", which keeps renumbering.
+            const NAME_MAX = 10;
+            // Workflow files are hand-editable: anything that is not a short
+            // single-line string is normalised here, by the only reader.
+            const _cleanName = (v) => typeof v === "string"
+              ? Array.from(v.replace(/\s+/g, " ").trim()).slice(0, NAME_MAX).join("").trim() : "";
+            const _readNames = (raw, count) => {
+              const src = Array.isArray(raw) ? raw : [];
+              return Array.from({ length: count }, (_u, k) => _cleanName(src[k]));
+            };
+            let _names = _readNames(props.epe_tab_names, _initTabs.length);
+            // Boxes per tab, indexed like _names: the full list, parked included.
+            // A stored layout is never changed in place, only replaced.
+            let _boxes = _epeReadBoxes(props.epe_tab_boxes, _initTabs.length);
+            const _showBoxes = () => { try { if (_epeOwnerNode && _epeOwnerNode._epeBoxesShow) _epeOwnerNode._epeBoxesShow(); } catch (_e) { console.warn("[EPE] Boxes panel:", _e); } };
+            const _tabLabel = (i) => _names[i] || ("Tab " + (i + 1));
+            // The open rename field, as a function that closes it, or null.
+            // Anything that moves tab indexes must call _endRename first.
+            let _renameEnd = null;
+            const _endRename = (save) => { if (_renameEnd) _renameEnd(save); };
             // Once per node. `_epeTabRestore` runs on every workflow-tab
             // switch and on every Ctrl+Z of a graph change, so the overflow
             // toast fired over and over with nothing the user could do about
@@ -14396,7 +11116,78 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // silently deleted by the act of opening the file.
               _epeOwnerNode.properties.epe_tabs = _tabs.concat(_overflowTabs);
               _epeOwnerNode.properties.epe_tab_active = _active;
+              // Only written once something is named, so a workflow that never
+              // uses names is saved exactly as before.
+              if (_names.some(Boolean)) _epeOwnerNode.properties.epe_tab_names = _names.slice();
+              else delete _epeOwnerNode.properties.epe_tab_names;
+              if (_boxes.some(Boolean)) _epeOwnerNode.properties.epe_tab_boxes = _boxes.slice();
+              else delete _epeOwnerNode.properties.epe_tab_boxes;
+              if (_nameMarks) _nameMarks.paint();   // tab or box texts changed
             };
+            // What the Boxes panel works with.
+            if (_epeOwnerNode) _epeOwnerNode._epeBoxes = {
+              get: (i = _active) => _boxes[i] || null,
+              set: (layout) => { _boxes[_active] = layout; _persistTabs(); },
+              list: () => _tabs.map((_t, i) => ({ index: i, label: _tabLabel(i) }))
+                .filter(t => t.index !== _active && _boxes[t.index]),
+            };
+            // Replace a text in the prompts and box texts of one or all tabs, for
+            // the Replace panel. Returns { prompts, boxes, skipped, undo }: how many
+            // were replaced, the labels of the tabs left out, and a function that
+            // puts back every tab that has not been changed since.
+            const _putTab = (i, text, boxes) => {
+              if (text !== _tabs[i]) {
+                if (i === _active) {
+                  if (textEl._epePushUndo) textEl._epePushUndo();
+                  textEl.value = text;
+                  textEl.dispatchEvent(new Event("input"));
+                } else {
+                  // One Ctrl+Z in that tab brings its prompt back.
+                  const h = textEl._epeUndoCaptureTab(i);
+                  textEl._epeUndoLoadTab(i, { u: h.u.concat([_tabs[i]]), r: [] });
+                  _tabs[i] = text;
+                }
+              }
+              _boxes[i] = boxes;
+            };
+            _epeOwnerNode && (_epeOwnerNode._epeReplaceText = (find, repl, allTabs) => {
+              const re = _epeWordsRegex([find]);
+              const res = { prompts: 0, boxes: 0, skipped: [], undo: null };
+              const done = [];
+              const swap = (text, what) => text.replace(re, () => { res[what]++; return repl; });
+              if (!_reviewMode) _tabs[_active] = textEl.value;
+              _tabs.forEach((text, i) => {
+                if (!allTabs && i !== _active) return;
+                // An open AI result has the old prompt behind it, and Discard
+                // would bring the old name back.
+                if (i === _active ? _reviewMode : _reviewParkFind(String(i)) >= 0) { res.skipped.push(_tabLabel(i)); return; }
+                const old = _boxes[i], before = res.prompts + res.boxes;
+                const newText = swap(text, "prompts");
+                let layout = old;
+                if (old && Array.isArray(old.canvas.boxes)) {
+                  const n = res.boxes;
+                  const boxes = old.canvas.boxes.map(b =>
+                    b && typeof b.caption === "string" ? { ...b, caption: swap(b.caption, "boxes") } : b);
+                  if (res.boxes > n) layout = { ...old, canvas: { ...old.canvas, boxes } };
+                }
+                if (res.prompts + res.boxes === before) return;
+                _putTab(i, newText, layout);
+                done.push({ i, text, old, newText, layout });
+              });
+              _persistTabs();
+              res.undo = () => {
+                let missed = 0;
+                if (!_reviewMode) _tabs[_active] = textEl.value;
+                for (const d of done) {
+                  const busy = d.i === _active ? _reviewMode : _reviewParkFind(String(d.i)) >= 0;
+                  if (busy || _tabs[d.i] !== d.newText || _boxes[d.i] !== d.layout) { missed++; continue; }
+                  _putTab(d.i, d.text, d.old);
+                }
+                _persistTabs();
+                return missed;
+              };
+              return res;
+            });
             // Called by _epePersistPrompt: keep active slot in sync with textarea.
             _epeOwnerNode && (_epeOwnerNode._epeTabSync = () => { _tabs[_active] = textEl.value; _persistTabs(); });
 
@@ -14512,7 +11303,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   if (typeof _ieThreadSet === "function") _ieThreadSet([], String(i));
                 } catch (_e) {}
                 _persistTabs();
-                try { _toast("Sent to Tab " + (i + 1) + "."); } catch (_e) {}
+                try { _toast("Sent to " + _tabLabel(i) + "."); } catch (_e) {}
               };
 
               // Write into a NEW tab.
@@ -14522,7 +11313,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // the shift persists against a count one too small and deletes
                 // the last parked tab's thread on the way past (B-2).
                 const _at = _tabs.length;
+                _endRename(true);
                 _tabs.push(_txt);
+                _names.splice(_at, 0, "");
+                _boxes.splice(_at, 0, null);
                 if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                 if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                 // NO _switchTo — the current tab does not change. That also
@@ -14543,7 +11337,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // is what "Use this" does.
                   const d = document.createElement("div");
                   d.style.cssText = _deadStyle;
-                  const a = document.createElement("span"); a.textContent = "Tab " + (i + 1);
+                  const a = document.createElement("span"); a.textContent = _tabLabel(i);
                   const b = document.createElement("span"); b.textContent = "current";
                   b.style.cssText = "font-size:9px;";
                   d.appendChild(a); d.appendChild(b);
@@ -14552,7 +11346,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 }
                 const r = document.createElement("div");
                 r.style.cssText = _rowStyle;
-                const a = document.createElement("span"); a.textContent = "Tab " + (i + 1);
+                const a = document.createElement("span"); a.textContent = _tabLabel(i);
                 const b = document.createElement("span");
                 b.textContent = (_tabs[i] || "").trim() ? "has a prompt" : "empty";
                 b.style.cssText = "font-size:9px;color:#7d9cb8;";
@@ -14561,7 +11355,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 r.onmouseleave = () => { r.style.background = "rgba(109,184,232,0.08)"; };
                 r.onclick = (ev) => {
                   ev.stopPropagation();
-                  _confirm("Sending to Tab " + (i + 1) + " will overwrite its current prompt.",
+                  _confirm("Sending to " + _tabLabel(i) + " will overwrite its current prompt.",
                            () => _sendTo(i));
                 };
                 pop.appendChild(r);
@@ -14599,7 +11393,67 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               _anchorPopover(pop, anchorEl);
             });
 
+            // Rename in place. The label stays in the layout, hidden, and mirrors
+            // what is typed; the field sits on top of it. So the tab grows with
+            // the text, and closing the field moves nothing — a blur caused by
+            // pressing on ANOTHER tab must not shift that tab from under the
+            // pointer, or rebuild the bar, or the click never lands.
+            const _startRename = (i) => {
+              const lbl = tabBar.children[i] && tabBar.children[i].firstChild;
+              if (!lbl) return;
+              _endRename(true);
+              const host = document.createElement("span");
+              host.style.cssText = "position:relative;display:inline-block;min-width:24px;";
+              const inp = document.createElement("input");
+              inp.type = "text";
+              inp.maxLength = NAME_MAX;
+              inp.spellcheck = false;
+              inp.value = _tabLabel(i);
+              inp.setAttribute("aria-label", "Tab name");
+              inp.style.cssText =
+                "position:absolute;left:-4px;top:-2px;width:calc(100% + 8px);height:calc(100% + 4px);" +
+                "box-sizing:border-box;margin:0;padding:0 3px;font:inherit;color:#e4f1fb;" +
+                "background:#0b0f15;border:1px solid rgba(109,184,232,0.5);border-radius:3px;outline:none;";
+              lbl.replaceWith(host);
+              host.appendChild(lbl); host.appendChild(inp);
+              lbl.style.visibility = "hidden";
+              const end = (save) => {
+                if (_renameEnd !== end) return;    // removing the field blurs it again
+                _renameEnd = null;
+                if (save) {
+                  const v = _cleanName(inp.value);
+                  // Leaving the default text alone is not naming the tab.
+                  _names[i] = v === "Tab " + (i + 1) ? "" : v;
+                  _persistTabs();
+                }
+                lbl.textContent = _tabLabel(i);
+                lbl.style.visibility = "";
+                host.replaceWith(lbl);
+              };
+              _renameEnd = end;
+              inp.oninput = () => { lbl.textContent = inp.value || ("Tab " + (i + 1)); };
+              inp.onblur = () => end(true);
+              inp.onkeydown = (e) => {
+                // Keep the editor's and ComfyUI's shortcuts out of the field.
+                e.stopPropagation();
+                if (e.isComposing) return;         // Enter that confirms an IME candidate
+                if (e.key !== "Enter" && e.key !== "Escape") return;
+                e.preventDefault();
+                end(e.key === "Enter");
+                // Not left on the page: the next Delete would hit the node.
+                textEl.focus();
+              };
+              ["pointerdown", "mousedown", "click", "dblclick"].forEach(ev =>
+                inp.addEventListener(ev, (e) => e.stopPropagation()));
+              inp.focus(); inp.select();
+            };
+            // Double-click is counted here instead of with "dblclick": the first
+            // click on an inactive tab switches to it, which rebuilds the bar and
+            // replaces the element the browser would be counting on.
+            let _lastClick = { i: -1, at: 0 };
+
             const _render = () => {
+              _endRename(false);
               tabBar.innerHTML = "";
               _tabs.forEach((_, i) => {
                 const t = document.createElement("div");
@@ -14613,7 +11467,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   "border:1px solid rgba(109,184,232,0.14);border-bottom:none;border-radius:8px 8px 0 0;" +
                   (on ? "background:#141a24;color:#c2e2f8;font-weight:500;"
                       : "background:#10151d;color:#8ba5be;");
-                const lbl = document.createElement("span"); lbl.textContent = "Tab " + (i + 1);
+                const lbl = document.createElement("span"); lbl.textContent = _tabLabel(i);
+                lbl.style.whiteSpace = "pre";
+                t.title = "Double-click to rename";
                 t.appendChild(lbl);
                 if (_tabs.length > 1) {
                   const x = document.createElement("span"); x.textContent = "✕";
@@ -14644,7 +11500,13 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 }
                 // A click on the ALREADY-ACTIVE tab is not a switch —
                 // without this it auto-discarded an in-progress review.
-                t.onclick = () => { if (i !== _active) _switchTo(i); };
+                t.onclick = () => {
+                  const now = performance.now();
+                  const dbl = _lastClick.i === i && now - _lastClick.at < 500;
+                  _lastClick = dbl ? { i: -1, at: 0 } : { i, at: now };
+                  if (i !== _active) _switchTo(i);
+                  if (dbl) _startRename(i);
+                };
                 tabBar.appendChild(t);
               });
               if (_tabs.length < MAX) {
@@ -14682,7 +11544,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // was still live in memory.) Nothing reads the maps between
                   // the push and the shift.
                   const _at = _tabs.length;
+                  _endRename(true);
                   _tabs.push("");
+                  _names.splice(_at, 0, "");
+                _boxes.splice(_at, 0, null);
                   if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                   if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                   _switchTo(_tabs.length - 1);
@@ -14702,6 +11567,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               }
             };
             const _switchTo = (i) => {
+              _endRename(true);
               // A review belongs to the tab it started on — _originalPrompt,
               // the thread snapshot and the chain are single, not per-tab — so
               // it cannot simply be left running across a switch.
@@ -14734,13 +11600,15 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // deleted a step from the new one. Measured: after switching to
               // tab 2 the panel still showed tab 1's three steps and the chip
               // still said "3 steps"; clicking a row's delete emptied tab 2.
-              _persistTabs(); _render(); _ieRefresh();
+              _persistTabs(); _render(); _ieRefresh(); _showBoxes();
               // AFTER _persistTabs, so epe_tab_active — which _ieTabKey and the
               // instruct panel both read — already names the tab this review is
               // being rebuilt over.
               _reviewUnpark(String(_active));
             };
             const _closeTab = (i) => {
+              _endRename(true);
+              _lastClick = { i: -1, at: 0 };       // indexes are about to move
               // Closing any tab repaints the editor from saved tab text, so an
               // open review cannot just be left running — same rule as
               // _switchTo. But only the review belonging to the tab being
@@ -14757,7 +11625,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // before _ieThreadsDropTab and _epeUndoDropTab below, which is
               // why it is here and not beside the toast that uses it.
               _lastClosed = {
-                idx: i, text: _tabs[i],
+                idx: i, text: _tabs[i], name: _names[i], boxes: _boxes[i],
                 thread: (() => {
                   try {
                     return (typeof _ieThreadGet === "function")
@@ -14772,6 +11640,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 })(),
               };
               _tabs.splice(i, 1);
+              _names.splice(i, 1);
+              _boxes.splice(i, 1);
               // Undo history and instruct threads are keyed by tab index,
               // so the splice has to move them too — otherwise every tab
               // above the closed one inherits its neighbour's history, and
@@ -14790,7 +11660,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // _active as well, and the panel's delete buttons re-read the
               // thread when clicked, so a stale row deletes from the tab that
               // is active now.
-              _persistTabs(); _render(); _ieRefresh();
+              _persistTabs(); _render(); _ieRefresh(); _showBoxes();
               // _ieThreadsDropTab has already renumbered the pins, so a park
               // held above the closed tab has moved down with it and the park
               // for the closed tab itself now has a null key. Drop that one,
@@ -14843,7 +11713,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // in another. `_tabs.length` (not length-1) is a legal splice
                 // position: it means append.
                 const _at = Math.max(0, Math.min(_rec.idx, _tabs.length));
+                _endRename(true);
                 _tabs.splice(_at, 0, _rec.text);
+                _names.splice(_at, 0, _rec.name || "");
+                _boxes.splice(_at, 0, _rec.boxes || null);
                 // The close shifted every keyed map down by one; restoring
                 // the tab shifts them back up, or every tab above it keeps
                 // its lower neighbour's undo history and instruct thread
@@ -14875,7 +11748,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 if (textEl._epeUndoMute) textEl._epeUndoMute(true);
                 try { textEl.dispatchEvent(new Event("input")); }
                 finally { if (textEl._epeUndoMute) textEl._epeUndoMute(false); }
-                _persistTabs(); _render(); _ieRefresh();
+                _persistTabs(); _render(); _ieRefresh(); _showBoxes();
                 // _ieThreadsRestoreTab shifts every key >= idx UP to make room
                 // for the reinserted tab, so the slot we land on is by
                 // construction the one slot no park can be pinned to. The park
@@ -14907,49 +11780,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               _epeOwnerNode._epeDispose = () => {
                 try { _priorDispose && _priorDispose(); } catch (_e) {}
                 try { _closePopovers(); } catch (_e) {}
-                // _cleanup is ONE removeEventListener. The Back button and
-                // the new-search path both pair it with pausing _activeVid;
-                // dispose — the larger teardown — did not, so a looping
-                // <video> was detached still playing and went on fetching and
-                // decoding off-screen, holding the detail subtree with it.
-                // src+load(), not just pause(): pause stops playback, it does
-                // not release the media resource.
-                const _endDetail = (d) => {
-                  if (!d) return;
-                  try { if (d._cleanup) { d._cleanup(); d._cleanup = null; } } catch (_e) {}
-                  try {
-                    if (d._activeVid) {
-                      _epeReleaseVideosIn(d._activeVid);
-                      d._activeVid = null;
-                    }
-                  } catch (_e) {}
-                };
-                try { _endDetail(civDetail); } catch (_e) {}
-                try { _endDetail(genurDetail); } catch (_e) {}
-                // The CARD LISTS, which are the large ones. Every other
-                // list-clearing path — a new search, a media-toggle reset, the
-                // detail Back buttons — releases these; dispose, the teardown
-                // that is bigger than all of them, released only the open
-                // detail video. A node deleted with a video-heavy Civitai
-                // result set on screen left up to 600 <video> elements with
-                // their src still attached: ~12 MB by this round's own
-                // measurement, and each one still holding a decoder.
-                try { _epeReleaseVideosIn(civList); } catch (_e) {}
-                try { _epeReleaseVideosIn(genurList); } catch (_e) {}
-                try { _epeReleaseVideosIn(wfList); } catch (_e) {}
-                try { _civScrollObs.disconnect(); } catch (_e) {}
-                try { _genurScrollObs.disconnect(); } catch (_e) {}
-                try { _wfObserver.disconnect(); } catch (_e) {}
-                // In-flight /extract-workflow probes: abort them all so a
-                // slow response after node destruction cannot touch the
-                // torn-down editor DOM via _setGetWfBtn.
-                try {
-                  for (const _ac of _wfProbeAborts) { try { _ac.abort(); } catch (_e2) {} }
-                  _wfProbeAborts.clear();
-                } catch (_e) {}
-                // Font-sizer observers — one per Civitai/Genur detail open
-                // and per library card render. They only self-cleanup on a
-                // style mutation, so a silent removal leaves them running.
+                // Font-sizer observers — one per library card render. They only
+                // self-cleanup on a style mutation, so a silent removal leaves
+                // them running.
                 try {
                   for (const _o of _fsObservers) { try { _o.disconnect(); } catch (_e2) {} }
                   _fsObservers.length = 0;
@@ -14965,7 +11798,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // subtree, so none of it dies when floatingWin is removed.
                 // Each survivor kept a document-level listener or an observer
                 // alive holding the editor closure — textEl, the undo stacks,
-                // the loaded result grids, _epeOwnerNode itself. A
+                // _epeOwnerNode itself. A
                 // workflow-tab switch destroys and rebuilds the node, so they
                 // accumulated one set per switch.
                 //
@@ -15001,12 +11834,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // A drag in progress holds two window listeners that only
                 // _libOnUp removes, and this node never reaches one.
                 try { _libEndDrag(); } catch (_e) {}
-                // All three dividers, not just the Library one. These two are
-                // declared further down the same builder scope; dispose only
-                // ever runs after layout is fully assembled, and the try/catch
-                // covers the impossible case where it does not.
+                // The targets divider too. It is declared further down the same
+                // builder scope; dispose only ever runs after layout is fully
+                // assembled, and the try/catch covers the impossible case where
+                // it does not.
                 try { _tuneEndDrag(); } catch (_e) {}
-                try { _railEndDrag(); } catch (_e) {}
                 // The node's own resize grip (window listeners) and the help
                 // window's resize and header drags (document listeners). All
                 // three close over this scope, so a drag left open holds the
@@ -15029,12 +11861,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 // Nothing reached it from here at all.
                 // This node's pulls, not the page's. See _pullAbortOwn.
                 try { _epeOllamaVision._pullAbortOwn(WIN_ID); } catch (_e) {}
-                // The three browser panes. Nothing reached these at all: a
-                // page in flight came back to a destroyed editor and built a
-                // screenful of cards and image requests for nobody.
-                try { if (_civState.abort) { _civState.abort.abort(); _civState.abort = null; } } catch (_e) {}
-                try { if (_genurState.abort) { _genurState.abort.abort(); _genurState.abort = null; } } catch (_e) {}
-                try { if (_wfAbort) { _wfAbort.abort(); _wfAbort = null; } } catch (_e) {}
                 try { _cancelWordAltGrace(); } catch (_e) {}
                 try { if (_wordAltAbort) { _wordAltAbort.abort(); _wordAltAbort = null; } } catch (_e) {}
               };
@@ -15124,6 +11950,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // clobbering a surviving tab that had never been touched.
                   // The dispatch below then persisted that mangled array.
                   const _fullTabs = pp.epe_tabs.map(t => typeof t === "string" ? t : "");
+                  // An open rename belongs to the outgoing workflow.
+                  _endRename(false);
+                  const _fullNames = _readNames(pp.epe_tab_names, _fullTabs.length);
+                  const _fullBoxes = _epeReadBoxes(pp.epe_tab_boxes, _fullTabs.length);
                   const _rawActive = parseInt(pp.epe_tab_active, 10);
                   const _origActive = Math.max(0,
                     Math.min(Number.isFinite(_rawActive) ? _rawActive : 0, _fullTabs.length - 1));
@@ -15176,6 +12006,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                       // authoritative for that slot. Overwriting the mirror
                       // with the displaced tail therefore costs nothing.
                       _fullTabs[_origActive] = _fullTabs[MAX - 1];
+                      [_fullNames[_origActive], _fullNames[MAX - 1]] =
+                        [_fullNames[MAX - 1], _fullNames[_origActive]];
+                      [_fullBoxes[_origActive], _fullBoxes[MAX - 1]] =
+                        [_fullBoxes[MAX - 1], _fullBoxes[_origActive]];
                       // B-5: the same permutation, applied to the index-keyed
                       // thread map. Both or neither — a tab and its direction
                       // must never move apart.
@@ -15191,6 +12025,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                     }
                   }
                   _tabs = _fullTabs.slice(0, MAX);
+                  _names = _fullNames;
+                  _boxes = _fullBoxes;
                   // Parked, not dropped. Reset first: a second restore of a
                   // SMALLER workflow must not keep the previous file's tail.
                   _overflowTabs = _fullTabs.slice(MAX);
@@ -15249,7 +12085,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   // This comment used to say "a partial configure — properties
                   // arriving in pieces, which ComfyUI does". It does not; see
                   // the register's verified contract.
+                  _endRename(false);
                   _tabs = [pp.epe_prompt];
+                  _names = [""];
+                  _boxes = [null];
                   _active = 0;
                   if (textEl._epeUndoUseTab) textEl._epeUndoUseTab(0);
                   textEl.value = pp.epe_prompt;
@@ -15259,6 +12098,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _render();
                 }
                 } finally {
+                  _showBoxes();
                   // Release the persist-gate now that _tabs matches the
                   // incoming set. Anything the dispatch above set in motion
                   // (e.g. a follow-up _iePersistThreads) can now write
@@ -15277,7 +12117,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // The input is a wrapping textarea that grows with the instruction, and
           // the whole operation runs through the shared review machinery so it
           // gets Cancel / Discard / the original-prompt strip / follow-up actions
-          // exactly like Enhance, Variations and Inverter.
+          // exactly like Enhance, Create Prompt and Variations.
           const ieRow = document.createElement("div");
           ieRow.style.cssText =
             "display:flex;gap:6px;align-items:flex-end;flex-shrink:0;margin:-1px -1px 0;" +
@@ -15299,7 +12139,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // click into. Floor it so there is always something to hit.
           const _ieGrow = () => {
             ieInput.style.height = "auto";
-            const h = ieInput.scrollHeight || 20;
+            // Empty stays one line: the placeholder wraps, and counts as content,
+            // so it drew a scrollbar into a field nobody had typed in.
+            const h = (ieInput.value && ieInput.scrollHeight) || 20;
+            ieInput.style.overflowY = ieInput.value ? "auto" : "hidden";
             ieInput.style.height = Math.max(20, Math.min(h, 118)) + "px";
           };
           // Keep the canvas from swallowing the click that should focus the box.
@@ -15640,53 +12483,43 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         })();
         // ════════════════════════════════════════════════════════════════════
 
-        // ── Tuning block — Style tuning + Wireless targets as ONE unit ──────
-        // Previously these were two independent siblings and only Style tuning
-        // could be hidden, which left the wireless chips stranded on their own.
-        // They now share a wrapper whose height is driven by the divider above
-        // it, so one gesture clears both and the editor takes back the space.
+        // ── Wireless targets block ──────────────────────────────────────────
+        // Its height is driven by the divider above it, so one gesture folds it
+        // away and the editor takes back the space.
         const tuneWrap = document.createElement("div");
         // overflow hidden here; btnRow below carries the scroll — when the block is dragged shorter than
         // its content the wireless "+ Add target" button would otherwise be
         // clipped with no way to reach it.
         tuneWrap.style.cssText =
           "display:flex;flex-direction:column;flex:0 0 auto;min-height:0;overflow:hidden;";
-        tuneWrap.appendChild(styleSection);
         tuneWrap.appendChild(btnRow);       // btnRow === the wireless-targets footer
 
-        // The two halves are sized explicitly rather than left to flex, because
-        // flex shrinks every shrinkable child at once and what is wanted here is
-        // strict priority: the sliders give up all of their height first, and
-        // only once they are gone does the wireless section start to close.
-        styleSection.style.boxSizing = "border-box";
-        styleSection.style.overflow  = "hidden";
-        styleSection.style.flex      = "0 0 auto";
         btnRow.style.boxSizing   = "border-box";
         btnRow.style.overflowX   = "hidden";
         btnRow.style.overflowY   = "auto";   // squeezed targets stay reachable
         btnRow.style.flex        = "0 0 auto";
 
         const TUNE_DEFAULT_H = 200;
-        // Natural heights of each half. Measuring forces layout, so these are
+        // Natural height of the content. Measuring forces layout, so it is
         // cached and refreshed at the start of a drag / on expand rather than on
         // every pointermove.
-        let _tuneNatS = 0, _tuneNatF = 0;
+        let _tuneNatF = 0;
         const _sectionNatural = (el) => {
           const _h = el.style.height, _o = el.style.overflow;
           el.style.height = "auto"; el.style.overflow = "visible";
-          const n = el.scrollHeight;
+          // scrollHeight leaves out the borders, the height being set includes them.
+          const n = el.scrollHeight + el.offsetHeight - el.clientHeight;
           el.style.height = _h; el.style.overflow = _o;
           return n;
         };
         const _tuneMeasure = () => {
           const _d = tuneWrap.style.display, _wh = tuneWrap.style.height;
           tuneWrap.style.display = "flex"; tuneWrap.style.height = "auto";
-          _tuneNatS = _sectionNatural(styleSection);
           _tuneNatF = _sectionNatural(btnRow);
           tuneWrap.style.display = _d; tuneWrap.style.height = _wh;
-          return _tuneNatS + _tuneNatF;
+          return _tuneNatF;
         };
-        const _tuneNatural = () => (_tuneNatS + _tuneNatF) || _tuneMeasure() || TUNE_DEFAULT_H;
+        const _tuneNatural = () => _tuneNatF || _tuneMeasure() || TUNE_DEFAULT_H;
         // Never let the block squeeze the editor below a usable height.
         const _tuneMax = () => Math.max(80, (leftPane.clientHeight || 0) - 160);
 
@@ -15726,25 +12559,22 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           _styleOpen = open;
           tuneWrap.style.display = open ? "flex" : "none";
           if (open) {
-            if (!_tuneNatS && !_tuneNatF) _tuneMeasure();
+            // A drag measures once, when it starts.
+            if (!_tuneDragging) _tuneMeasure();
             // Cap at the content height — dragging taller than the block needs
             // would only add dead space under the wireless chips.
-            const hh = Math.max(0, Math.min(Math.min(_tuneMax(), _tuneNatural()), h));
-            // Wireless is served first, so it keeps its full height until the
-            // sliders above it have completely closed; only then does it start
-            // to shrink. That is the whole point of the split.
-            const fH = Math.min(_tuneNatF, hh);
-            const sH = Math.max(0, hh - fH);
-            styleSection.style.height = sH + "px";
-            btnRow.style.height       = fH + "px";
+            // A few pixels short counts as full height: workflows saved when the
+            // measurement missed the border would keep a scrollbar otherwise.
+            const nat = _tuneNatural();
+            const hh = Math.max(0, Math.min(_tuneMax(), h >= nat - 4 ? nat : h));
+            btnRow.style.height       = hh + "px";
             tuneWrap.style.height     = hh + "px";
             _tuneH = hh;
           }
           tuneHandle.textContent = open ? "⌄" : "⌃";
           tuneHandle.title = open
-            ? "Collapse Style tuning and Wireless targets"
-            : "Show Style tuning and Wireless targets";
-          _updateStyleHdrState();
+            ? "Collapse Wireless targets"
+            : "Show Wireless targets";
           if (!_tuneDragging && !silent) _epePersistUi();   // see the Library note above
         };
         // Reopening by the tab always goes to a size that shows the whole block,
@@ -15825,105 +12655,6 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           try { if (_styleOpen) _tuneApply(_tuneH || _tuneOpenH(), true); } catch (_e) {}
         });
 
-        // Action rail joins the body row, left of the workspace.
-        bodyWrap.insertBefore(actionRail, leftPane);
-
-        // ── Draggable divider — resize / collapse the Transform rail ────────
-        // Same contract as the Library divider and the tuning divider: drag runs
-        // smoothly to 0 with no snap, width 0 IS collapsed, and the tab reopens
-        // at a width that shows the whole rail rather than the last drag size.
-        const RAIL_DEFAULT_W = 118, RAIL_MAX_W = 260;
-        const _railNatural = () => {
-          const _w = actionRail.style.width, _d = actionRail.style.display;
-          actionRail.style.display = "flex";
-          actionRail.style.width = "auto";
-          const n = actionRail.scrollWidth;
-          actionRail.style.width = _w; actionRail.style.display = _d;
-          return n || RAIL_DEFAULT_W;
-        };
-        let _railDragging = false, _railStartX = 0, _railStartW = RAIL_DEFAULT_W;
-        const railGrip = document.createElement("div");
-        railGrip.title = "Drag to resize — click the tab to collapse";
-        railGrip.style.cssText =
-          "flex-shrink:0;width:5px;cursor:ew-resize;background:#1c2431;position:relative;" +
-          "align-self:stretch;transition:background .12s;";
-        railGrip.onmouseenter = () => { if (!_railDragging) railGrip.style.background = "#3a4a60"; };
-        railGrip.onmouseleave = () => { if (!_railDragging) railGrip.style.background = "#1c2431"; };
-
-        const railHandle = document.createElement("div");
-        railHandle.textContent = "‹";
-        railHandle.style.cssText =
-          "position:absolute;top:50%;left:-7px;transform:translateY(-50%);" +
-          "width:16px;height:46px;border-radius:4px;background:#1b2430;border:1px solid #2b3a4e;" +
-          "display:flex;align-items:center;justify-content:center;cursor:pointer;color:#7a8a9c;" +
-          "font-size:12px;line-height:1;z-index:3;transition:color .12s,background .12s,border-color .12s;";
-        railHandle.onmouseenter = () => {
-          railHandle.style.background = "#26333f"; railHandle.style.color = "#c2e2f8";
-          railHandle.style.borderColor = "#4e5c6e";
-        };
-        railHandle.onmouseleave = () => {
-          railHandle.style.background = "#1b2430"; railHandle.style.color = "#7a8a9c";
-          railHandle.style.borderColor = "#2b3a4e";
-        };
-        railGrip.appendChild(railHandle);
-
-        const _railApply = (w, silent) => {
-          const open = w > 0;
-          _railCollapsed = !open;
-          actionRail.style.display = open ? "flex" : "none";
-          if (open) { actionRail.style.width = w + "px"; _railW = w; }
-          railHandle.textContent = open ? "‹" : "›";
-          railHandle.title = open ? "Collapse the Transform column" : "Show the Transform column";
-          _publishRailW(open ? w : 0);
-          if (!_railDragging) { if (!silent) _epePersistUi(); if (open) _epeGrowToMin(); }
-        };
-        const _railOpenW = () =>
-          Math.min(RAIL_MAX_W, Math.max(RAIL_DEFAULT_W, _railNatural()));
-
-        const _railOnMove = (e) => {
-          if (!_railDragging) return;
-          const w = _railStartW + (e.clientX - _railStartX);   // drag right → wider
-          _railApply(Math.max(0, Math.min(RAIL_MAX_W, w)));
-          e.preventDefault();
-        };
-        const _railOnUp = (e) => {
-          if (!_railDragging) return;
-          _railDragging = false;
-          railGrip.style.background = "#1c2431";
-          window.removeEventListener("pointermove", _railOnMove, true);
-          window.removeEventListener("pointerup", _railOnUp, true);
-          window.removeEventListener("pointercancel", _railOnUp, true);
-          try { railGrip.releasePointerCapture(e && e.pointerId); } catch (_e) {}
-          _epePersistUi();
-        };
-        const _railEndDrag = () => { try { _railOnUp({}); } catch (_e) {} };
-        railGrip.addEventListener("pointerdown", (e) => {
-          if (e.target === railHandle) return;
-          _railDragging = true;
-          _railStartX = e.clientX;
-          _railStartW = _railCollapsed ? 0 : actionRail.getBoundingClientRect().width;
-          railGrip.style.background = "#4e5c6e";
-          try { railGrip.setPointerCapture(e.pointerId); } catch (_e) {}
-          window.addEventListener("pointermove", _railOnMove, true);
-          window.addEventListener("pointerup", _railOnUp, true);
-          window.addEventListener("pointercancel", _railOnUp, true);
-          e.preventDefault(); e.stopPropagation();
-        });
-        railGrip.addEventListener("mousedown", (e) => e.stopPropagation());
-        railGrip.addEventListener("dblclick", (e) => {
-          _railApply(_railOpenW());
-          e.preventDefault(); e.stopPropagation();
-        });
-        railHandle.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); });
-        railHandle.addEventListener("mousedown",   (e) => { e.stopPropagation(); });
-        railHandle.addEventListener("dblclick",    (e) => { e.preventDefault(); e.stopPropagation(); });
-        railHandle.addEventListener("click", (e) => {
-          e.preventDefault(); e.stopPropagation();
-          _railApply(_railCollapsed ? _railOpenW() : 0);
-        });
-        bodyWrap.insertBefore(railGrip, leftPane);
-        _publishRailW(RAIL_DEFAULT_W);   // rail starts expanded; seed the signal
-
         // AI Setup becomes a gear in the title bar.
         aiSettingsBtn.textContent = "⚙ AI Setup";
         aiSettingsBtn.title = "AI Setup — Ollama URL, model, and system prompts";
@@ -15946,12 +12677,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               '<div style="line-height:1.8;">' +
               '<b style="color:#a8d6f5;">1.</b> Open <b>⚙ AI Setup</b> (title bar) and pick your Ollama model.<br>' +
               '<b style="color:#a8d6f5;">2.</b> Under <b>Wireless targets</b>, click <b>+ Add target</b> and select your CLIP Text Encode node(s).<br>' +
-              '<b style="color:#a8d6f5;">3.</b> Write a rough idea in the editor.<br>' +
-              '<b style="color:#a8d6f5;">4.</b> Press <b>Enhance</b> — the AI expands it into a full, diffusion-ready prompt.<br>' +
+              '<b style="color:#a8d6f5;">3.</b> Write your prompt in the editor, or just a few keywords.<br>' +
+              '<b style="color:#a8d6f5;">4.</b> In the right panel\'s <b>Enhance</b> tab, press <b>Enhance</b> to make a prompt more precise, or <b>Create Prompt</b> to build one from keywords.<br>' +
               '<b style="color:#a8d6f5;">5.</b> Queue your workflow — the prompt is injected into your targets automatically.' +
               '</div>' +
               '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
-              'Tip: pick a Style in <b>Style tuning</b> before enhancing to aim the result at a specific look — toggle <b>Override</b> to restyle an already art-directed prompt.' +
+              'Tip: Enhance adds nothing new to the scene. If you want something in the picture, name it in the prompt first.' +
               '</div>',
           },
           {
@@ -15972,9 +12703,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             label: "Transform",
             html:
               '<div style="line-height:1.8;">' +
-              '<b>Enhance</b> — expands a short idea into a full, diffusion-ready prompt.<br>' +
-              '<b>Variations</b> — generates 3 alternative takes on your prompt to pick from.<br>' +
-              '<b>Inverter</b> — rewrites your prompt into a contrasting aesthetic.' +
+              'These buttons are in the <b>Enhance</b> tab of the right panel.<br>' +
+              '<b>Enhance</b> — rewrites the current tab\'s prompt for MOSS-Image. It adds detail to the people and things you named, above all poses, hands and who touches what, and is told not to add new people, objects or background items.<br>' +
+              '<b>Create Prompt</b> — turns a few keywords into a complete prompt. It may choose a setting, framing and light where you gave none.<br>' +
+              '<b>Fill [Brackets]</b> — write an instruction in square brackets inside your prompt, e.g. "[describe the house in detail]". Each bracket is replaced with matching text; everything outside the brackets stays exactly as it is.<br>' +
+              '<b>Variations</b> — 3 alternative takes in different styles. Find it under <b>Options ▾</b> on a result, and on saved prompts.' +
               '</div>' +
               '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
               'Tip: results appear in the editor for review — keep one with <b>Use this</b>, add it to what you had with <b>Append</b>, or reject it with <b>Discard</b>, which puts your prompt back exactly as it was.' +
@@ -15985,23 +12718,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             label: "From media",
             html:
               '<div style="line-height:1.8;">' +
+              'Also in the <b>Enhance</b> tab of the right panel.<br>' +
               '<b>Image to Prompt</b> — open any image to describe as a prompt (needs a vision model, e.g. qwen3.5, gemma4).<br>' +
               '<b>Video to Prompt</b> — samples multiple frames from a clip and writes an image prompt from a video.<br>' +
-              '<b>Extract from Image</b> — pulls the embedded prompt from a ComfyUI-generated PNG/JPEG/WebP.<br><br>' +
-              'You can also run <b>Image to Prompt</b> or <b>Video to Prompt</b> directly on any search result from Civitai or Genur.art, or just run an <b>Enhance</b> on the image prompt itself — click on/open a search result and use the button in its detail panel.' +
-              '</div>',
-          },
-          {
-            id: "styletuning",
-            label: "Style tuning",
-            html:
-              '<div style="line-height:1.8;">' +
-              'Pick a <b>Style</b> (Midjourney, DALL·E, Anime, Cinematic…) to have the AI create a prompt that renders an image close to that look/feel. <b>Default</b> resets the style and all sliders. Adjust the sliders alongside the Style for more custom results.<br><br>' +
-              '<b>Override Off</b> — the style only fills gaps your prompt leaves open.<br>' +
-              '<b>Override On</b> — the style replaces your prompt\'s look; subjects, poses, and scene stay.' +
-              '</div>' +
-              '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
-              'Tip: the 6 sliders (Creativity, Length, Focus, Variability, Boldness, Subject grip) fine-tune every transform. Hover over a slider for more tips.' +
+              '<b>Extract from Image</b> — pulls the embedded prompt from a ComfyUI-generated PNG/JPEG/WebP.' +
               '</div>',
           },
           {
@@ -16026,13 +12746,13 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             label: "Editor tools",
             html:
               '<div style="line-height:1.8;">' +
-              '<b>Tabs</b> — up to 10 prompts side by side, saved with your workflow.<br>' +
+              '<b>Tabs</b> — up to 10 prompts side by side, saved with your workflow. Double-click a tab to rename it (10 characters); clear the name to go back to the number.<br>' +
               '<b>File ▾</b> — save to Favorites/Snippets, clear, import/export text.<br>' +
               '<b>Undo/Redo</b> — Ctrl+Z / Ctrl+Y; also recalls the prompt from before an AI result.<br>' +
               '<b>Find</b>, <b>Aa</b> (case/sort), <b>Clean</b> (strip markdown/weights), <b>Synonyms</b>, <b>Flag words</b> (weak words → replacements), <b>Wrap</b>.' +
               '</div>' +
               '<div style="line-height:1.8;margin-top:10px;">' +
-              '<b>Collapsible layout</b> — the node is three columns and you choose how many are open. Click the tab on <b>Style tuning</b> or on the <b>Library</b> rail to fold that column away, or drag its grip to resize. The node\'s minimum width tracks whatever is open, so collapsing both leaves a plain editor that takes almost no room on the canvas.' +
+              '<b>Collapsible layout</b> — click the tab on the divider beside the right panel to fold the panel away, or drag its grip to resize. The divider above <b>Wireless targets</b> folds that block the same way. The node\'s minimum width tracks whatever is open, so collapsing the panel leaves a plain editor that takes almost no room on the canvas.' +
               '</div>',
           },
           {
@@ -16040,11 +12760,14 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             label: "Library",
             html:
               '<div style="line-height:1.8;">' +
-              'Search prompts from <b>Civitai</b> and <b>Genur.art</b> — type a term and scroll to load more. Image/video previews included.' +
+              'Your saved prompts and fragments, kept in this browser.' +
               '<ul style="margin:6px 0 0;padding-left:18px;line-height:1.7;">' +
-              '<li>Click a result to open it, then <b>Use</b>, <b>Enhance</b>, <b>Variations</b>, <b>Save</b>, <b>Image to Prompt</b> on an image, or <b>Video to Prompt</b> on a video result.</li>' +
-              '<li><b>Workflows</b> — search and load ComfyUI workflows from the results.</li>' +
-              '<li><b>Favorites</b> / <b>Snippets</b> — your saved prompts and reusable fragments.</li>' +
+              '<li><b>Boxes</b> — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.</li>' +
+              '<li><b>Names</b> — when a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box.</li>' +
+              '<li><b>Replace</b> — swap a name for another in the prompt and the box texts, in the current tab or in all tabs. Whole words only, upper and lower case must match.</li>' +
+              '<li><b>Favorites</b> — whole prompts. Click a card to load it into the editor.</li>' +
+              '<li><b>Snippets</b> — reusable fragments. Click a card to insert it at the cursor.</li>' +
+              '<li><b>Instruct Edit</b> — the live direction thread for this prompt, and your saved sequences.</li>' +
               '</ul>' +
               '</div>',
           },
@@ -16251,6 +12974,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // overwriting whatever the user had typed straight into the target.
         // The target picker already skips muted nodes; only this path did not.
         if (n.mode === 2 || n.mode === 4) return;
+        try {
+          const sent = _epeSendBoxes(n);
+          if (sent) pendingWrites.push(sent);
+        } catch (e) {
+          console.warn("[EPE] Sending boxes failed:", e);
+        }
         const targets = n.properties && n.properties.epe_wireless_targets;
         if (!Array.isArray(targets) || targets.length === 0) return;
         // Prefer the live editor text; fall back to the persisted prompt so a
@@ -16467,8 +13196,8 @@ app.registerExtension({
 
       const _node = this;
       const _epeFullW = 980;
-      // Floor = the editor's own minimum plus whichever side columns are open.
-      // Collapse both and the node can get down to _EPE_EDITOR_MIN_W.
+      // Floor = the editor's own minimum plus the side panel while it is open.
+      // Collapse it and the node can get down to _EPE_EDITOR_MIN_W.
       //
       // A floor that moves used to snap the node: reopening a column raised the
       // minimum above the node's current width, and the next unrelated drag
@@ -16479,8 +13208,7 @@ app.registerExtension({
       const _EPE_EDITOR_MIN_W = 320;
       const _epeMinW = () => {
         const lw = (epeEl && typeof epeEl._epeLibW  === "number") ? epeEl._epeLibW  : 0;
-        const rw = (epeEl && typeof epeEl._epeRailW === "number") ? epeEl._epeRailW : 0;
-        return _EPE_EDITOR_MIN_W + lw + rw;
+        return _EPE_EDITOR_MIN_W + lw;
       };
       const _epeFullH = 640;
       const _titleH = LiteGraph.NODE_TITLE_HEIGHT ?? 30;

@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-ai-prompt-editor"
-description = "A full prompt-writing studio inside a single ComfyUI node — AI-powered editing, style targeting, prompt browsing, and wireless prompt injection, all driven by your local Ollama models."
+description = "A full prompt-writing studio inside a single ComfyUI node — AI-powered editing, style targeting, and wireless prompt injection, all driven by your local Ollama models."
 version = "1.0.21"
 license = { file = "LICENSE" }
 # No hard dependencies. PyAV is needed only for the two video-to-prompt
