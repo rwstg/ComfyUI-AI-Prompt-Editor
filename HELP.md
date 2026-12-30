@@ -42,8 +42,6 @@ Wireless targets send your prompt into text widgets elsewhere in the workflow �
 **Video to Prompt** — samples multiple frames from a clip and writes an image prompt from a video.  
 **Extract from Image** — pulls the embedded prompt from a ComfyUI-generated PNG/JPEG/WebP.
 
-You can also run **Image to Prompt** or **Video to Prompt** directly on any search result from Civitai or Genur.art, or just run an **Enhance** on the image prompt itself — click on/open a search result and use the button in its detail panel.
-
 ## Style tuning
 
 Pick a **Style** (Midjourney, DALL·E, Anime, Cinematic…) to have the AI create a prompt that renders an image close to that look/feel. **Default** resets the style and all sliders. Adjust the sliders alongside the Style for more custom results.
@@ -74,7 +72,7 @@ Pick a **Style** (Midjourney, DALL·E, Anime, Cinematic…) to have the AI creat
 
 ## Library
 
-Search prompts from **Civitai** and **Genur.art** — type a term and scroll to load more. Image/video previews included.
-- Click a result to open it, then **Use**, **Enhance**, **Variations**, **Save**, **Image to Prompt** on an image, or **Video to Prompt** on a video result.
-- **Workflows** — search and load ComfyUI workflows from the results.
-- **Favorites** / **Snippets** — your saved prompts and reusable fragments.
+Your saved prompts and fragments, kept in this browser.
+- **Favorites** — whole prompts. Click a card to load it into the editor.
+- **Snippets** — reusable fragments. Click a card to insert it at the cursor.
+- **Instruct Edit** — the live direction thread for this prompt, and your saved sequences.

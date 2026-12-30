@@ -9,7 +9,7 @@
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-%E2%98%95-ffdd00?labelColor=1c2431)](https://buymeacoffee.com/pixelpainter)
 
 **A full prompt-writing studio inside a single ComfyUI node** — AI-powered editing, style targeting,
-prompt browsing, and wireless prompt injection, all driven by your local [Ollama](https://ollama.com) models.<br>
+and wireless prompt injection, all driven by your local [Ollama](https://ollama.com) models.<br>
 No cloud APIs. No keys. Nothing leaves your machine.
 
 <img src="EPE_Node.png" alt="Enhanced Prompt Editor node" width="850">
@@ -46,7 +46,7 @@ EPE replaces the humble prompt textbox with a complete writing environment. Writ
 
 **Style tuning** — 8 style targets and 6 sliders that reshape the AI's aesthetic vocabulary, not just an appended suffix.
 
-**Library** — Browse prompts from **Civitai** and **Genur.art** with image/video previews, infinite scroll, and one-click Use / Enhance / Variations. Personal **Favorites** and **Snippets** collections, plus a **Workflows** browser.
+**Library** — Personal **Favorites** and **Snippets** collections, plus your **Instruct Edit** direction thread and saved sequences.
 
 **Collapsible layout** — Fold the Transform rail, the style tuning block or the Library away and the editor takes back the space. Drag any divider, or click its tab.
 
@@ -169,23 +169,9 @@ Click **+ Add target** and a picker opens listing every text widget in your grap
 
 ## Library
 
-Search **Civitai** and **Genur.art** without leaving the node — image *and* video results, with infinite scroll. Open any result to see its full prompt on a detail card: **Use** sends it to the main editor, **Enhance** / **Variations** transform it on the spot, and **Save as New** / **Snippets** file it into your collections. The media itself is workable too — **Image to Prompt** (or **Video to Prompt** on video results) writes a fresh prompt from the image using your vision model.
-
-<div align="center">
-<img src="assets/library.gif" alt="Library: search, open the detail card, Use the prompt, and run Image to Prompt" width="840">
-</div>
-
-### Workflows
-
-The **Workflows** tab searches Civitai's ComfyUI workflow listings directly — one click on **⬇ Load Workflow** opens the full node graph in a new canvas tab, ready to queue. Image results can carry workflows too: when a Civitai or Genur.art image has one embedded in its PNG metadata, the **⚡ Workflow** button lights up to load it.
-
-<div align="center">
-<img src="assets/workflows.gif" alt="Workflows: search and load a full ComfyUI graph into a new canvas tab" width="840">
-</div>
-
 ### Favorites & Snippets
 
-Two personal collections: **Favorites** store whole prompts (save from the File ▾ menu or any detail card); **Snippets** are reusable fragments — click one and it drops straight into your prompt.
+Two personal collections: **Favorites** store whole prompts (save from the File ▾ menu); **Snippets** are reusable fragments — click one and it drops straight into your prompt.
 
 <div align="center">
 <img src="assets/favsnips.gif" alt="Favorites store whole prompts; snippets drop fragments into the editor" width="840">
@@ -195,7 +181,7 @@ Two personal collections: **Favorites** store whole prompts (save from the File 
 
 - Everything runs locally — no cloud APIs, no keys
 - The node has no inputs/outputs; wireless targets replace wiring
-- Server routes only accept Ollama addresses on localhost/private networks, refuse fetching internal URLs, and cap upload sizes
+- Server routes only accept Ollama addresses on localhost/private networks, never fetch anything from the web, and cap upload sizes
 - In-app help: click **? Help** in the node's title bar
 
 ## Support
@@ -205,6 +191,10 @@ Bugs and feature requests → [open an issue](https://github.com/pixelpainter/co
 ⭐ If EPE has earned a place in your workflow, a star helps others find it — and I always love a good cup of [coffee](https://buymeacoffee.com/pixelpainter). ☕
 
 ## Changelog
+
+### Unreleased
+
+- **Removed the web browsers from the Library.** The Civitai, Genur.art and Workflows tabs are gone, along with the server routes that fetched from those sites. Favorites, Snippets and Instruct Edit stay, and saved entries are untouched. **Image to Prompt** and **Video to Prompt** still work on your own files.
 
 ### 1.0.21
 

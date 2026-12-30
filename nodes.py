@@ -25,9 +25,9 @@ class EPENode:
     # meets the node says nothing about it.
     DESCRIPTION = ("A full prompt-writing studio in one node — AI enhance, "
                    "variations and instruct-edit through your local Ollama "
-                   "models, prompt browsing from Civitai and Genur, a saved "
-                   "library, and wireless prompt injection into any text "
-                   "widget in the graph.")
+                   "models, a library of saved prompts and snippets, and "
+                   "wireless prompt injection into any text widget in the "
+                   "graph.")
 
     RETURN_TYPES = ()
     FUNCTION = "noop"
