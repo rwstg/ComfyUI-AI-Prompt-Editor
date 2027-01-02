@@ -721,6 +721,148 @@ function _epeSendBoxes(epeNode) {
   return { nodeId: hit.nodeKey, inputName: "canvas", text: hit.node.mossCanvas.getValue() };
 }
 
+// ── H3 images: a first frame and references for MiniMax H3, per prompt tab ────
+// properties.epe_tab_images holds, per tab, null or one entry per slot: null or
+// a path in ComfyUI's input folder, as a Load Image node takes it.
+// properties.epe_image_targets holds, per slot, the image field it is sent to.
+const _EPE_IMAGE_SLOTS = ["First frame", "Ref 1", "Ref 2", "Ref 3"];
+
+// The images of each tab from the workflow file, which is hand-editable. null
+// means the tab has none.
+function _epeReadImages(raw, count) {
+  const src = Array.isArray(raw) ? raw : [];
+  return Array.from({ length: count }, (_u, k) => {
+    const one = Array.isArray(src[k]) ? src[k] : [];
+    const slots = _EPE_IMAGE_SLOTS.map((_l, i) => (typeof one[i] === "string" && one[i]) || null);
+    return slots.some(Boolean) ? slots : null;
+  });
+}
+
+// For api.fetchApi; wrap in api.apiURL for an <img>.
+function _epeImageUrl(path) {
+  const cut = path.lastIndexOf("/");
+  return "/view?" + new URLSearchParams({ filename: path.slice(cut + 1), subfolder: path.slice(0, Math.max(cut, 0)), type: "input" });
+}
+
+// The active tab's images in the order H3 numbers them: first frame, then the
+// references, empty slots left out.
+function _epeTabImages(epeNode) {
+  const p = (epeNode && epeNode.properties) || {};
+  const active = parseInt(p.epe_tab_active, 10) || 0;
+  return (_epeReadImages(p.epe_tab_images, active + 1)[active] || [])
+    .map((path, slot) => path && { role: slot ? "ref" : "first", slot, path, url: _epeImageUrl(path) })
+    .filter(Boolean);
+}
+
+// A node input's definition: { spec, required }, or null for inputs that only
+// exist on the node instance, such as the growing ref_image list.
+function _epeInputDef(type, name) {
+  const defs = window.LiteGraph?.registered_node_types?.[type]?.nodeData?.input || {};
+  for (const group of ["required", "optional"]) {
+    if (defs[group] && defs[group][name]) return { spec: defs[group][name], required: group === "required" };
+  }
+  return null;
+}
+
+// Every image field in the workflow, subgraphs included: widgets that ComfyUI
+// itself offers an image upload for, such as the one of Load Image.
+function _epeImageFields() {
+  const entries = [], fields = [];
+  const root = (app.canvas?._graph_stack?.length > 0) ? app.canvas._graph_stack[0] : (app.rootGraph || app.graph);
+  try { _epeTraverseNodes(root, [], "Root", entries, false); } catch (_e) {}
+  for (const e of entries) {
+    for (const w of e.node.widgets || []) {
+      const def = w && _epeInputDef(e.node.type, w.name);
+      // The frontend gives the upload button next to the field the same options.
+      if (!def || !def.spec[1] || !def.spec[1].image_upload || def.spec[0] === "IMAGEUPLOAD") continue;
+      const title = e.node.title || e.node.type;
+      // What the image feeds says more than "Load Image" five times over.
+      const feeds = [];
+      for (const out of e.node.outputs || []) for (const id of out.links || []) {
+        const g = e.node.graph, link = g && (g.links instanceof Map ? g.links.get(id) : g.links && g.links[id]);
+        const to = link && _epeGetNode(g, link.target_id), input = to && to.inputs && to.inputs[link.target_slot];
+        if (input) feeds.push(String(input.label || input.name).split(".").pop());
+      }
+      fields.push({
+        node: e.node, widget: w,
+        ref: { nodeKey: e.nodeKey, nodeType: e.node.type, nodeTitle: title, slotName: w.name },
+        label: title + " #" + e.nodeKey + (feeds.length ? " \u2192 " + feeds.join(", ") : ""),
+      });
+    }
+  }
+  return fields;
+}
+
+// The live field a slot is sent to, or null when none is chosen, it is gone, or
+// its node is muted or bypassed.
+function _epeImageTarget(epeNode, slot) {
+  const all = epeNode && epeNode.properties && epeNode.properties.epe_image_targets;
+  const ref = Array.isArray(all) ? all[slot] : null;
+  if (!ref || typeof ref !== "object") return null;
+  const node = _epeLookupTargetNode(ref);
+  const widget = node && (node.widgets || []).find(w => w && w.name === ref.slotName);
+  if (!widget || node.mode === 2 || node.mode === 4) return null;
+  return { node, widget, nodeKey: ref.nodeKey };
+}
+
+// Queue time: put the active tab's images into their fields. Returns the writes
+// to repeat on the serialized prompt and the nodes to leave out of it, or null
+// when nothing was sent.
+function _epeSendImages(epeNode) {
+  const p = (epeNode && epeNode.properties) || {};
+  // Never touched until an image is added here, like the boxes.
+  if (!Array.isArray(p.epe_tab_images) || !_epeReadImages(p.epe_tab_images, p.epe_tab_images.length).some(Boolean)) return null;
+  const active = parseInt(p.epe_tab_active, 10) || 0;
+  const images = _epeReadImages(p.epe_tab_images, active + 1)[active] || [];
+  const writes = [], drop = [];
+  _EPE_IMAGE_SLOTS.forEach((label, slot) => {
+    const hit = _epeImageTarget(epeNode, slot), path = images[slot];
+    if (!hit) {
+      if (path) console.warn("[EPE] H3 image was not sent, no target:", label);
+      return;
+    }
+    // An empty slot sends no image: never another tab's.
+    if (!path) { drop.push(hit.nodeKey); return; }
+    const w = hit.widget, values = w.options && w.options.values;
+    if (Array.isArray(values) && !values.includes(path)) values.push(path);
+    if (w.value !== path) {
+      w.value = path;
+      try { if (typeof w.callback === "function") w.callback(path, app.canvas, hit.node); } catch (_e) {}
+    }
+    writes.push({ nodeId: hit.nodeKey, inputName: w.name, text: path });
+  });
+  return { writes, drop: drop.filter(id => !writes.some(w => w.nodeId === id)) };
+}
+
+// Leave nodes out of a serialized prompt as if they were muted. Nodes that only
+// pass the image on (resize, size, preview) go with them; anything else just
+// loses the input, and ComfyUI says so if it cannot run without it.
+function _epeDropNodes(output, ids) {
+  const queue = ids.map(String).filter(id => output[id]);
+  while (queue.length) {
+    const gone = queue.pop();
+    if (!output[gone]) continue;
+    delete output[gone];
+    for (const id of Object.keys(output)) {
+      const node = output[id], inputs = node.inputs || {};
+      let lostRequired = false;
+      for (const name of Object.keys(inputs)) {
+        if (!Array.isArray(inputs[name]) || String(inputs[name][0]) !== gone) continue;
+        delete inputs[name];
+        const def = _epeInputDef(node.class_type, name);
+        if (def && def.required) lostRequired = true;
+      }
+      if (!lostRequired) continue;
+      const outs = window.LiteGraph?.registered_node_types?.[node.class_type]?.nodeData?.output || [];
+      const passesOn = outs.every(t => ["IMAGE", "MASK", "INT", "FLOAT"].includes(t));
+      // Still fed by another picture (a batch of two): dropping it would lose that one.
+      const otherImage = Object.keys(inputs).some(name => Array.isArray(inputs[name]) &&
+        (_epeInputDef(node.class_type, name) || { spec: [] }).spec[0] === "IMAGE");
+      if (passesOn && !otherImage) queue.push(id);
+    }
+  }
+}
+
 // Store bind + relocation metadata from a picker selection.
 function _epeSetTargetBind(target, sel) {
   if (!target || !sel) return;
@@ -8743,6 +8885,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           ["favorites", "Favorites", "Saved prompts \u2014 click a card to load into editor", rpTabRow1],
           ["snippets",  "Snippets",  "Reusable fragments \u2014 click a card to insert at cursor", rpTabRow1],
           ["boxes",     "Boxes", "Bounding boxes of this prompt tab \u2014 sent to the Stagehand node on Run", rpTabRow2],
+          ["h3",        "H3", "First frame and reference images of this prompt tab \u2014 sent to MiniMax H3 on Run", rpTabRow2],
           ["replace",   "Replace", "Replace a name in the prompt and the box texts", rpTabRow2],
           ["instruct",  "Instruct Edit", "Your prompt's direction \u2014 live thread and saved sequences", rpTabRow2]
         ].forEach(([id, label, title, row]) => {
@@ -9499,6 +9642,181 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           };
         }
 
+        // ── H3 ───────────────────────────────────────────────────────────
+        // Image slots of the active prompt tab. The paths live with the tabs,
+        // which publish _epeImages on the node (get/set/list).
+        const rpH3Panel = document.createElement("div");
+        rpH3Panel.style.cssText =
+          "display:flex;flex-direction:column;gap:8px;padding:8px;font-size:11px;line-height:1.5;color:#8ba5be;";
+        const _h3Tabs = () => (_epeOwnerNode && _epeOwnerNode._epeImages) || null;
+        const _h3El = (tag, css, text) => {
+          const e = document.createElement(tag);
+          e.style.cssText = css;
+          if (text) e.textContent = text;
+          return e;
+        };
+        const _h3Icon = (svg, title, onclick) => {
+          const b = _h3El("button",
+            "width:26px;height:26px;padding:0;display:flex;align-items:center;justify-content:center;cursor:pointer;" +
+            "border-radius:5px;background:rgba(18,23,31,0.85);border:1px solid rgba(109,184,232,0.3);color:#a8d6f5;");
+          b.type = "button"; b.title = title; b.setAttribute("aria-label", title);
+          b.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' + svg + '</svg>';
+          b.onclick = (e) => { e.stopPropagation(); onclick(); };
+          return b;
+        };
+        const _H3_PLUS = '<path d="M8 3v10M3 8h10"/>';
+        const _H3_DISC = '<path d="M2.5 2.5h8.5l2.5 2.5v8.5h-11z"/><path d="M5 2.5v3.5h5v-3.5M5 13.5v-4h6v4"/>';
+        const _H3_X = '<path d="M4 4l8 8M12 4l-8 8"/>';
+        const _h3File = document.createElement("input");
+        _h3File.type = "file"; _h3File.accept = "image/*"; _h3File.style.display = "none";
+        let _h3FileFor = null;
+        const _h3Upload = async (file, set) => {
+          if (!file) return;
+          const body = new FormData();
+          body.append("image", file);
+          body.append("type", "input");
+          body.append("subfolder", "epe");
+          try {
+            // ComfyUI reuses an identical file and renames a different one of the same name.
+            const resp = await api.fetchApi("/upload/image", { method: "POST", body });
+            if (resp.status !== 200) throw new Error(resp.status === 413 ? "the file is too large for this ComfyUI" : "ComfyUI answered " + resp.status);
+            const d = await resp.json();
+            set((d.subfolder ? d.subfolder + "/" : "") + d.name);
+          } catch (e) {
+            console.warn("[EPE] H3 image upload failed:", e);
+            _toast("Upload failed: " + ((e && e.message) || "no connection to ComfyUI"));
+          }
+        };
+        _h3File.onchange = () => {
+          const file = _h3File.files[0], set = _h3FileFor;
+          _h3File.value = "";
+          if (set) _h3Upload(file, set);
+        };
+        const _h3Slots = _h3El("div", "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;");
+        const _h3Pool = _h3El("div", "display:none;flex-direction:column;gap:6px;padding:6px;border:1px solid #28364a;border-radius:6px;background:#0e1319;");
+        const _h3Note = _h3El("div", "color:#d8b46a;");
+        const _h3Targets = _h3El("div", "display:flex;flex-direction:column;gap:5px;border-top:1px solid #1c2431;padding-top:8px;");
+        rpH3Panel.append(_h3File, _h3Slots, _h3Pool, _h3Note, _h3Targets);
+        let _h3Picking = -1;      // the slot the list of uploaded images is open for
+
+        const _h3Img = (path, fit) => {
+          const img = _h3El("img", "width:100%;height:100%;object-fit:" + fit + ";display:block;");
+          img.draggable = false;
+          img.alt = path; img.title = path;
+          img.onerror = () => {
+            img.replaceWith(_h3El("div", "padding:6px;color:#d8b46a;overflow-wrap:anywhere;font-size:10px;",
+              "Not found in ComfyUI's input folder: " + path));
+          };
+          img.src = api.apiURL(_epeImageUrl(path));
+          return img;
+        };
+        const _h3Slot = (i, path) => {
+          const tabs = _h3Tabs(), label = _EPE_IMAGE_SLOTS[i];
+          // An upload can finish after a tab switch: it belongs to the tab it was started on.
+          const set = tabs.setter(i);
+          const box = _h3El("div",
+            "position:relative;box-sizing:border-box;overflow:hidden;border-radius:6px;background:#0b0f15;display:flex;align-items:center;justify-content:center;" +
+            "border:1px " + (path ? "solid #28364a" : "dashed #31415a") + ";" +
+            (i ? "aspect-ratio:1;" : "grid-column:1/-1;aspect-ratio:16/9;max-height:340px;width:100%;"));
+          box.dataset.h3Slot = String(i);
+          const others = tabs.list().length > 0;
+          const add = _h3Icon(_H3_PLUS, (path ? "Replace with a new image: " : "Upload an image: ") + label,
+            () => { _h3FileFor = set; _h3File.click(); });
+          const reuse = _h3Icon(_H3_DISC, others ? "Choose an image you already uploaded: " + label : "No uploaded images yet",
+            () => { _h3Picking = _h3Picking === i ? -1 : i; _h3Show(); });
+          reuse.disabled = !others;
+          if (!others) { reuse.style.opacity = "0.35"; reuse.style.cursor = "default"; }
+          const icons = _h3El("div", "display:flex;gap:5px;");
+          icons.append(add, reuse);
+          if (path) {
+            box.appendChild(_h3Img(path, "contain"));
+            icons.style.cssText += "position:absolute;right:4px;bottom:4px;flex-wrap:wrap;justify-content:flex-end;opacity:0;transition:opacity .12s;";
+            icons.appendChild(_h3Icon(_H3_X, "Remove from this tab: " + label, () => set(null)));
+            box.onmouseenter = () => { icons.style.opacity = "1"; };
+            box.onmouseleave = () => { icons.style.opacity = "0"; };
+            icons.addEventListener("focusin", box.onmouseenter);
+            icons.addEventListener("focusout", box.onmouseleave);
+          }
+          box.appendChild(icons);
+          box.appendChild(_h3El("div",
+            "position:absolute;left:4px;top:4px;padding:1px 6px;border-radius:4px;background:rgba(18,23,31,0.8);color:#c2cddb;font-size:10px;pointer-events:none;", label));
+          // Files dropped here would otherwise reach the canvas and open as a workflow.
+          box.ondragover = (e) => { e.preventDefault(); e.stopPropagation(); box.style.borderColor = "#6db8e8"; };
+          box.ondragleave = () => { box.style.borderColor = path ? "#28364a" : "#31415a"; };
+          box.ondrop = (e) => {
+            e.preventDefault(); e.stopPropagation(); box.ondragleave();
+            const file = [...e.dataTransfer.files].find(f => f.type.startsWith("image/"));
+            if (file) _h3Upload(file, set);
+          };
+          return box;
+        };
+        const _h3ShowTargets = () => {
+          const fields = _epeImageFields();
+          const p = _epeOwnerNode.properties || {};
+          const saved = Array.isArray(p.epe_image_targets) ? p.epe_image_targets : [];
+          const images = _h3Tabs().get();
+          const unsent = [];
+          _h3Targets.replaceChildren(_h3El("div", "color:#c2cddb;", "Send on Run to"));
+          _EPE_IMAGE_SLOTS.forEach((label, i) => {
+            const hit = _epeImageTarget(_epeOwnerNode, i);
+            if (images[i] && !hit) unsent.push(label);
+            const row = _h3El("label", "display:flex;align-items:center;gap:6px;");
+            row.appendChild(_h3El("span", "flex:0 0 62px;", label));
+            const sel = _h3El("select",
+              "flex:1;min-width:0;background:#0b0f15;border:1px solid #1c2431;border-radius:3px;color:#c2cddb;font-size:10px;padding:3px 4px;font-family:inherit;");
+            sel.title = "The image field that gets this image. The same for all prompt tabs.";
+            sel.add(new Option("Not sent", ""));
+            fields.forEach((f, k) => sel.add(new Option(f.label, String(k))));
+            const now = hit ? fields.findIndex(f => f.node === hit.node && f.widget === hit.widget) : -1;
+            if (now >= 0) sel.value = String(now);
+            else if (saved[i]) { sel.add(new Option("Missing or muted: " + (saved[i].nodeTitle || saved[i].nodeType), "gone")); sel.value = "gone"; }
+            sel.onchange = () => {
+              if (sel.value === "gone") return;
+              const next = _EPE_IMAGE_SLOTS.map((_l, k) => saved[k] || null);
+              const ref = sel.value === "" ? null : fields[Number(sel.value)].ref;
+              // One field takes one image: choosing it here frees it elsewhere.
+              next.forEach((r, k) => { if (ref && r && r.nodeKey === ref.nodeKey && r.slotName === ref.slotName) next[k] = null; });
+              next[i] = ref;
+              if (next.some(Boolean)) p.epe_image_targets = next;
+              else delete p.epe_image_targets;
+              _h3ShowTargets();
+            };
+            row.appendChild(sel);
+            _h3Targets.appendChild(row);
+          });
+          _h3Note.textContent =
+            !fields.length ? "No Load Image node in this workflow yet, so the images are not sent anywhere."
+            : unsent.length ? "Not sent yet: " + unsent.join(", ") + ". Choose a Load Image node for it below." : "";
+          _h3Note.style.display = _h3Note.textContent ? "" : "none";
+        };
+        // Called when the panel opens, the active tab changes, or an image does.
+        const _h3Show = () => {
+          const tabs = _h3Tabs();
+          if (_rpActive !== "h3" || !tabs) return;
+          _h3Slots.replaceChildren(...tabs.get().map((path, i) => _h3Slot(i, path)));
+          const pool = tabs.list();
+          if (!pool.length) _h3Picking = -1;
+          _h3Pool.style.display = _h3Picking < 0 ? "none" : "flex";
+          _h3Pool.replaceChildren();
+          if (_h3Picking >= 0) {
+            const set = tabs.setter(_h3Picking);
+            _h3Pool.appendChild(_h3El("div", "color:#c2cddb;", "Uploaded images \u2014 choose one for " + _EPE_IMAGE_SLOTS[_h3Picking]));
+            const grid = _h3El("div", "display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:5px;");
+            pool.forEach(path => {
+              const b = _h3El("button", "aspect-ratio:1;min-width:0;padding:0;overflow:hidden;cursor:pointer;border-radius:5px;border:1px solid #28364a;background:#0b0f15;");
+              b.type = "button"; b.dataset.h3Pick = path;
+              b.onclick = () => { _h3Picking = -1; set(path); };
+              b.appendChild(_h3Img(path, "cover"));
+              grid.appendChild(b);
+            });
+            _h3Pool.appendChild(grid);
+          }
+          _h3ShowTargets();
+        };
+        // Nodes come and go while the panel is open; look again when it is used.
+        rpH3Panel.addEventListener("mouseenter", () => { if (!rpH3Panel.contains(document.activeElement)) _h3ShowTargets(); });
+        if (_epeOwnerNode) _epeOwnerNode._epeH3Show = _h3Show;
+
         // ── Replace ──────────────────────────────────────────────────────
         const rpReplacePanel = document.createElement("div");
         rpReplacePanel.style.cssText =
@@ -9611,6 +9929,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           if(_rpActive==="boxes"){
             rpBody.appendChild(rpBoxesPanel);
             _boxesShow();
+            return;
+          }
+          if(_rpActive==="h3"){
+            rpBody.appendChild(rpH3Panel);
+            _h3Show();
             return;
           }
           if(_rpActive==="replace"){
@@ -11069,6 +11392,11 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             // A stored layout is never changed in place, only replaced.
             let _boxes = _epeReadBoxes(props.epe_tab_boxes, _initTabs.length);
             const _showBoxes = () => { try { if (_epeOwnerNode && _epeOwnerNode._epeBoxesShow) _epeOwnerNode._epeBoxesShow(); } catch (_e) { console.warn("[EPE] Boxes panel:", _e); } };
+            // H3 images per tab, indexed the same way. A tab keeps ONE array for as
+            // long as it exists, so an upload that ends late still finds its tab.
+            const _readImages = (raw, count) => _epeReadImages(raw, count).map(t => t || _EPE_IMAGE_SLOTS.map(() => null));
+            let _images = _readImages(props.epe_tab_images, _initTabs.length);
+            const _showH3 = () => { try { if (_epeOwnerNode && _epeOwnerNode._epeH3Show) _epeOwnerNode._epeH3Show(); } catch (_e) { console.warn("[EPE] H3 panel:", _e); } };
             const _tabLabel = (i) => _names[i] || ("Tab " + (i + 1));
             // The open rename field, as a function that closes it, or null.
             // Anything that moves tab indexes must call _endRename first.
@@ -11122,7 +11450,25 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               else delete _epeOwnerNode.properties.epe_tab_names;
               if (_boxes.some(Boolean)) _epeOwnerNode.properties.epe_tab_boxes = _boxes.slice();
               else delete _epeOwnerNode.properties.epe_tab_boxes;
+              if (_images.flat().some(Boolean)) _epeOwnerNode.properties.epe_tab_images = _images.map(t => t.some(Boolean) ? t.slice() : null);
+              else delete _epeOwnerNode.properties.epe_tab_images;
               if (_nameMarks) _nameMarks.paint();   // tab or box texts changed
+            };
+            // What the H3 panel works with.
+            if (_epeOwnerNode) _epeOwnerNode._epeImages = {
+              get: (i = _active) => (_images[i] || _EPE_IMAGE_SLOTS.map(() => null)).slice(),
+              // Changes one slot of the tab that is active NOW, however much later
+              // it is called. Does nothing once that tab is closed.
+              setter: (slot) => {
+                const tab = _images[_active];
+                return (path) => {
+                  if (!_images.includes(tab)) return;
+                  tab[slot] = path;
+                  _persistTabs(); _showH3();
+                };
+              },
+              // Every image in any tab, once.
+              list: () => [...new Set(_images.flat().filter(Boolean))],
             };
             // What the Boxes panel works with.
             if (_epeOwnerNode) _epeOwnerNode._epeBoxes = {
@@ -11317,6 +11663,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 _tabs.push(_txt);
                 _names.splice(_at, 0, "");
                 _boxes.splice(_at, 0, null);
+                _images.splice(_at, 0, ..._readImages([], 1));
                 if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                 if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                 // NO _switchTo — the current tab does not change. That also
@@ -11548,6 +11895,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _tabs.push("");
                   _names.splice(_at, 0, "");
                 _boxes.splice(_at, 0, null);
+                _images.splice(_at, 0, ..._readImages([], 1));
                   if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                   if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                   _switchTo(_tabs.length - 1);
@@ -11600,7 +11948,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // deleted a step from the new one. Measured: after switching to
               // tab 2 the panel still showed tab 1's three steps and the chip
               // still said "3 steps"; clicking a row's delete emptied tab 2.
-              _persistTabs(); _render(); _ieRefresh(); _showBoxes();
+              _persistTabs(); _render(); _ieRefresh(); _showBoxes(); _showH3();
               // AFTER _persistTabs, so epe_tab_active — which _ieTabKey and the
               // instruct panel both read — already names the tab this review is
               // being rebuilt over.
@@ -11625,7 +11973,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // before _ieThreadsDropTab and _epeUndoDropTab below, which is
               // why it is here and not beside the toast that uses it.
               _lastClosed = {
-                idx: i, text: _tabs[i], name: _names[i], boxes: _boxes[i],
+                idx: i, text: _tabs[i], name: _names[i], boxes: _boxes[i], images: _images[i],
                 thread: (() => {
                   try {
                     return (typeof _ieThreadGet === "function")
@@ -11642,6 +11990,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               _tabs.splice(i, 1);
               _names.splice(i, 1);
               _boxes.splice(i, 1);
+              _images.splice(i, 1);
               // Undo history and instruct threads are keyed by tab index,
               // so the splice has to move them too — otherwise every tab
               // above the closed one inherits its neighbour's history, and
@@ -11660,7 +12009,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // _active as well, and the panel's delete buttons re-read the
               // thread when clicked, so a stale row deletes from the tab that
               // is active now.
-              _persistTabs(); _render(); _ieRefresh(); _showBoxes();
+              _persistTabs(); _render(); _ieRefresh(); _showBoxes(); _showH3();
               // _ieThreadsDropTab has already renumbered the pins, so a park
               // held above the closed tab has moved down with it and the park
               // for the closed tab itself now has a null key. Drop that one,
@@ -11717,6 +12066,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 _tabs.splice(_at, 0, _rec.text);
                 _names.splice(_at, 0, _rec.name || "");
                 _boxes.splice(_at, 0, _rec.boxes || null);
+                _images.splice(_at, 0, _rec.images);
                 // The close shifted every keyed map down by one; restoring
                 // the tab shifts them back up, or every tab above it keeps
                 // its lower neighbour's undo history and instruct thread
@@ -11748,7 +12098,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 if (textEl._epeUndoMute) textEl._epeUndoMute(true);
                 try { textEl.dispatchEvent(new Event("input")); }
                 finally { if (textEl._epeUndoMute) textEl._epeUndoMute(false); }
-                _persistTabs(); _render(); _ieRefresh(); _showBoxes();
+                _persistTabs(); _render(); _ieRefresh(); _showBoxes(); _showH3();
                 // _ieThreadsRestoreTab shifts every key >= idx UP to make room
                 // for the reinserted tab, so the slot we land on is by
                 // construction the one slot no park can be pinned to. The park
@@ -11954,6 +12304,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _endRename(false);
                   const _fullNames = _readNames(pp.epe_tab_names, _fullTabs.length);
                   const _fullBoxes = _epeReadBoxes(pp.epe_tab_boxes, _fullTabs.length);
+                  const _fullImages = _readImages(pp.epe_tab_images, _fullTabs.length);
                   const _rawActive = parseInt(pp.epe_tab_active, 10);
                   const _origActive = Math.max(0,
                     Math.min(Number.isFinite(_rawActive) ? _rawActive : 0, _fullTabs.length - 1));
@@ -12010,6 +12361,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                         [_fullNames[MAX - 1], _fullNames[_origActive]];
                       [_fullBoxes[_origActive], _fullBoxes[MAX - 1]] =
                         [_fullBoxes[MAX - 1], _fullBoxes[_origActive]];
+                      [_fullImages[_origActive], _fullImages[MAX - 1]] =
+                        [_fullImages[MAX - 1], _fullImages[_origActive]];
                       // B-5: the same permutation, applied to the index-keyed
                       // thread map. Both or neither — a tab and its direction
                       // must never move apart.
@@ -12027,6 +12380,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _tabs = _fullTabs.slice(0, MAX);
                   _names = _fullNames;
                   _boxes = _fullBoxes;
+                  _images = _fullImages;
                   // Parked, not dropped. Reset first: a second restore of a
                   // SMALLER workflow must not keep the previous file's tail.
                   _overflowTabs = _fullTabs.slice(MAX);
@@ -12089,6 +12443,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _tabs = [pp.epe_prompt];
                   _names = [""];
                   _boxes = [null];
+                  _images = _readImages([], 1);
                   _active = 0;
                   if (textEl._epeUndoUseTab) textEl._epeUndoUseTab(0);
                   textEl.value = pp.epe_prompt;
@@ -12098,7 +12453,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _render();
                 }
                 } finally {
-                  _showBoxes();
+                  _showBoxes(); _showH3();
                   // Release the persist-gate now that _tabs matches the
                   // incoming set. Anything the dispatch above set in motion
                   // (e.g. a follow-up _iePersistThreads) can now write
@@ -12763,6 +13118,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               'Your saved prompts and fragments, kept in this browser.' +
               '<ul style="margin:6px 0 0;padding-left:18px;line-height:1.7;">' +
               '<li><b>Boxes</b> — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.</li>' +
+              '<li><b>H3</b> — a first frame and up to three reference images for each prompt tab, for MiniMax H3 video. <b>+</b> uploads an image (or drop a file on the slot), the disk icon picks one you already uploaded. Under <b>Send on Run to</b>, choose the Load Image node for each slot once. Run then sends the images of the current tab; a Load Image node whose slot is empty in this tab is left out of the run.</li>' +
               '<li><b>Names</b> — when a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box.</li>' +
               '<li><b>Replace</b> — swap a name for another in the prompt and the box texts, in the current tab or in all tabs. Whole words only, upper and lower case must match.</li>' +
               '<li><b>Favorites</b> — whole prompts. Click a card to load it into the editor.</li>' +
@@ -12954,7 +13310,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
   const orig = app.graphToPrompt;
   app.graphToPrompt = function () {
-    const pendingWrites = [];
+    const pendingWrites = [], pendingDrops = [];
     try {
       // Prefer the explicit root graph API used by current ComfyUI, then the
       // graph supplied to graphToPrompt(). Keep the canvas-stack/app.graph
@@ -12979,6 +13335,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           if (sent) pendingWrites.push(sent);
         } catch (e) {
           console.warn("[EPE] Sending boxes failed:", e);
+        }
+        try {
+          const sent = _epeSendImages(n);
+          if (sent) { pendingWrites.push(...sent.writes); pendingDrops.push(...sent.drop); }
+        } catch (e) {
+          console.warn("[EPE] Sending H3 images failed:", e);
         }
         const targets = n.properties && n.properties.epe_wireless_targets;
         if (!Array.isArray(targets) || targets.length === 0) return;
@@ -13033,6 +13395,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         }
         node.inputs[write.inputName] = write.text;
       }
+      if (output && pendingDrops.length) _epeDropNodes(output, pendingDrops);
       return prompt;
     };
     const result = orig.apply(this, arguments);
