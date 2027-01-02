@@ -5,6 +5,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { EPE_H3_I2V_RULES, EPE_H3_REF_RULES, epeH3Seconds, epeH3Request, epeH3Repair, epeH3Finish } from "./epe_h3.js";
 
 const _epeFont = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif";
 
@@ -752,6 +753,39 @@ function _epeTabImages(epeNode) {
   return (_epeReadImages(p.epe_tab_images, active + 1)[active] || [])
     .map((path, slot) => path && { role: slot ? "ref" : "first", slot, path, url: _epeImageUrl(path) })
     .filter(Boolean);
+}
+
+// A picture for Ollama: base64 JPEG, scaled down. Vision models look at far fewer
+// pixels than a photo has, and the request goes through ComfyUI.
+async function _epePictureBase64(url, max = 1024) {
+  const resp = await api.fetchApi(url);
+  if (!resp.ok) throw new Error("image not found");
+  const bmp = await createImageBitmap(await resp.blob());
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(bmp.width * k));
+  c.height = Math.max(1, Math.round(bmp.height * k));
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff";            // JPEG has no transparency
+  g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return c.toDataURL("image/jpeg", 0.9).split(",")[1];
+}
+
+// The length of the H3 video this workflow makes, in seconds, or 0 when no H3
+// node says so: its length is wired from elsewhere, or there is none.
+function _epeH3WorkflowSeconds() {
+  const entries = [];
+  const root = (app.canvas?._graph_stack?.length > 0) ? app.canvas._graph_stack[0] : (app.rootGraph || app.graph);
+  try { _epeTraverseNodes(root, [], "Root", entries, false); } catch (_e) {}
+  for (const { node } of entries) {
+    if (!/^(MiniMaxH3(ImageToVideo|ReferenceToVideo)|EmptyMiniMaxH3LatentAV)$/.test(node.type) || node.mode === 2 || node.mode === 4) continue;
+    const w = (node.widgets || []).find(x => x && x.name === "length");
+    const wired = (node.inputs || []).some(i => i && i.name === "length" && i.link != null);
+    if (w && !wired && Number(w.value) > 0) return epeH3Seconds(Number(w.value));
+  }
+  return 0;
 }
 
 // Video size and length per prompt tab, in properties.epe_tab_video: null or
@@ -1661,6 +1695,8 @@ const _epeOllama = {
   _defaults: {
     url: "http://localhost:11434",
     model: "",
+    // Only for the H3 buttons, which send pictures. "" means the model above.
+    visionModel: "",
     // Stored under new keys, not the old "expandPrompt": a customised copy of
     // the previous instructions in localStorage would otherwise keep
     // overriding these.
@@ -1734,6 +1770,8 @@ Only when the instruction is about people or creatures, also follow this:
 ${_EPE_MOSS_BODY_RULES}
 
 Output only the passage. No preamble, no notes, no mark, no brackets, no quotes around it, no <think> tags.`,
+    h3ImagePrompt: EPE_H3_I2V_RULES,
+    h3RefPrompt: EPE_H3_REF_RULES,
     variationsPrompt: `You write image generation prompts for modern open-weight diffusion models (Flux 2, Qwen-Image, Z-Image, and similar). You will receive an existing prompt. Produce 3 variations that keep the same subject but each commits to a completely different aesthetic tradition.
 
 Each variation should feel like a genuinely different creative vision of the same moment, not a tonal nudge. The subject stays intact; the visual world changes entirely.
@@ -2180,6 +2218,19 @@ Output ONLY the full revised prompt. No preamble, no quotes around it, no commen
     return (c && c.installedModels) || [];
   },
 
+  // The model that looks at pictures: { model, note } or { error }. Ollama says
+  // which of its models can see; when it is too old to say, trust the setting.
+  async pickVisionModel(settings) {
+    const c = await this._backendCheck(settings.url);
+    const sees = c && c.visionModels, want = settings.visionModel || settings.model;
+    if (!Array.isArray(sees) || sees.includes(want)) return { model: want };
+    if (!sees.length) {
+      return { error: (want ? want + " cannot see images" : "No model is chosen") +
+        ", and Ollama has no other model that can. Download one, for example with: ollama pull qwen3.5:9b" };
+    }
+    return { model: sees[0], note: (want ? want + " cannot see images. " : "") + "Using " + sees[0] + ". You can choose a vision model in AI Setup." };
+  },
+
   // Generate text (non-streaming for simplicity)
   async generate(systemPrompt, userPrompt, opts = {}) {
     try {
@@ -2223,8 +2274,8 @@ Output ONLY the full revised prompt. No preamble, no quotes around it, no commen
     const model = opts.model || settings.model;
     if (!model) throw new Error("No model selected");
     
-    // Create a combined abort: user cancel OR timeout (120s)
-    const timeoutMs = 120000;
+    // Create a combined abort: user cancel OR timeout (120s unless the caller allows more)
+    const timeoutMs = opts.timeoutMs || 120000;
     const controller = new AbortController();
     let timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -5044,6 +5095,45 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           "everything outside the brackets stays exactly as it is.";
         fillPromptBtn.onclick = () => { aiFillBtn.onclick && aiFillBtn.onclick(); };
 
+        // MiniMax H3 video prompts, written from the images in the H3 tab.
+        const h3ImagePromptBtn = document.createElement("button");
+        h3ImagePromptBtn.title =
+          "Write a MiniMax H3 image-to-video prompt. The AI looks at the first frame from the H3 tab and turns this tab's text, " +
+          "such as \"she waves and walks away\", into H3's exact format. Needs a vision model.";
+        h3ImagePromptBtn.onclick = () => _h3Write("h3image");
+        const h3RefPromptBtn = document.createElement("button");
+        h3RefPromptBtn.title =
+          "Write a MiniMax H3 reference-to-video prompt. The AI looks at the Ref images from the H3 tab and turns this tab's text " +
+          "into H3's exact format. Needs a vision model.";
+        h3RefPromptBtn.onclick = () => _h3Write("h3ref");
+        const _h3Write = async (mode) => {
+          if (!localStorage.getItem("epe_ai_welcomed")) { showAiWelcome(mode); return; }
+          if (!await _checkOllamaOrWarn()) return;
+          runAiAction(mode);
+        };
+        // Kept on the node, so they travel with the workflow.
+        const _h3Opt = (key, value) => {
+          if (!_epeOwnerNode) return undefined;
+          const p = _epeOwnerNode.properties || (_epeOwnerNode.properties = {});
+          if (value === undefined) return p[key];
+          if (value) p[key] = value; else delete p[key];
+        };
+        // What is set for this tab in the H3 tab, else what the workflow's H3 node says.
+        const _h3Seconds = () => (Number(_epeTabVideo(_epeOwnerNode).frames) || 0) / 24 || _epeH3WorkflowSeconds() || 5;
+        const h3Options = document.createElement("div");
+        h3Options.style.cssText = "display:flex;flex-direction:column;gap:5px;padding:2px;font-size:10px;color:#8ba5be;";
+        const h3FirstRow = document.createElement("label");
+        h3FirstRow.style.cssText = "display:flex;align-items:center;gap:6px;cursor:pointer;";
+        h3FirstRow.title = "Tick this if your workflow also sends the first frame to H3's reference node, before the Ref images. It is then Picture 1, and Ref 1 is Picture 2.";
+        const h3First = document.createElement("input");
+        h3First.type = "checkbox"; h3First.style.margin = "0";
+        h3First.onchange = () => _h3Opt("epe_h3_ref_first", h3First.checked);
+        h3FirstRow.append(h3First, "Ref to Video also gets the first frame");
+        h3Options.append(h3FirstRow);
+        const _h3OptionsShow = () => {
+          h3First.checked = !!_h3Opt("epe_h3_ref_first");
+        };
+
         const extractImgBtn = document.createElement("button");
         extractImgBtn.textContent = "Extract from Image";
         extractImgBtn.title = "Extract prompt metadata from a ComfyUI-generated PNG";
@@ -5138,7 +5228,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         createPromptBtn.textContent  = "Create Prompt";
         fillPromptBtn.textContent    = "Fill [Brackets]";
         enhancePromptBtn.style.cssText = _actPrimaryCss;
-        [createPromptBtn, fillPromptBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
+        h3ImagePromptBtn.textContent = "Image to Video Prompt";
+        h3RefPromptBtn.textContent   = "Ref to Video Prompt";
+        [createPromptBtn, fillPromptBtn, h3ImagePromptBtn, h3RefPromptBtn, extractImgBtn, img2imgRowBtn, vid2promptRowBtn].forEach(b => {
           b.style.cssText = _actBtnCss;
           b.onmouseenter = () => { b.style.background = "rgba(109,184,232,0.12)"; b.style.color = "#a8c6de"; };
           b.onmouseleave = () => { b.style.background = "rgba(109,184,232,0.05)"; b.style.color = "#8ba5be"; };
@@ -5149,6 +5241,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         actionPane.appendChild(enhancePromptBtn);
         actionPane.appendChild(createPromptBtn);
         actionPane.appendChild(fillPromptBtn);
+        actionPane.appendChild(_actLabel("MiniMax H3 video, from the images in the H3 tab", true));
+        actionPane.appendChild(h3ImagePromptBtn);
+        actionPane.appendChild(h3RefPromptBtn);
+        actionPane.appendChild(h3Options);
+        actionPane.addEventListener("mouseenter", _h3OptionsShow);
+        _h3OptionsShow();
         actionPane.appendChild(_actLabel("From media", true));
         actionPane.appendChild(img2imgRowBtn);
         actionPane.appendChild(vid2promptRowBtn);
@@ -5419,9 +5517,32 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           toolBtnHover(refreshModelsBtn);
           
           modelRow.appendChild(modelLabel);
+          const visionRow = document.createElement("div");
+          visionRow.style.cssText = "display: flex; align-items: center; gap: 6px;";
+          const visionLabel = document.createElement("label");
+          visionLabel.textContent = "Vision model";
+          visionLabel.style.cssText = labelStyle + "margin: 0; white-space: nowrap; min-width: 70px;";
+          const visionSelect = document.createElement("select");
+          visionSelect.style.cssText = fieldStyle + "flex: 1; cursor: pointer;";
+          visionSelect.title = "Used by the MiniMax H3 buttons, which show your images to the model. Only models that can see images are listed.";
+          const fillVision = (names) => {
+            const saved = _epeOllama.getSettings().visionModel;
+            visionSelect.replaceChildren(new Option("Same as Model", ""));
+            (names || []).forEach(n => visionSelect.add(new Option(n, n)));
+            if (saved && !(names || []).includes(saved)) visionSelect.add(new Option(saved, saved));
+            visionSelect.value = saved || "";
+          };
+          fillVision([]);
+          visionSelect.onchange = () => {
+            const cur = _epeOllama.getSettings();
+            cur.visionModel = visionSelect.value;
+            _epeOllama.saveSettings(cur);
+          };
+          visionRow.append(visionLabel, visionSelect);
           modelRow.appendChild(modelSelect);
           modelRow.appendChild(refreshModelsBtn);
           aiSettingsPanel.appendChild(modelRow);
+          aiSettingsPanel.appendChild(visionRow);
           
           // Helper to create collapsible section
           const makeCollapsible = (title, textareaValue, defaultValue, settingsKey) => {
@@ -5546,6 +5667,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           const { section: fillSection, ta: fillTA } = makeCollapsible("Fill [Brackets] (MOSS-Image)", s.fillPrompt, _epeOllama._defaults.fillPrompt, "fillPrompt");
           advBody.appendChild(fillSection);
 
+          const { section: h3ImageSection, ta: h3ImageTA } = makeCollapsible("Image to Video Prompt (MiniMax H3)", s.h3ImagePrompt, _epeOllama._defaults.h3ImagePrompt, "h3ImagePrompt");
+          advBody.appendChild(h3ImageSection);
+
+          const { section: h3RefSection, ta: h3RefTA } = makeCollapsible("Ref to Video Prompt (MiniMax H3)", s.h3RefPrompt, _epeOllama._defaults.h3RefPrompt, "h3RefPrompt");
+          advBody.appendChild(h3RefSection);
+
           const { section: variSection, ta: variTA } = makeCollapsible("Variations System Prompt", s.variationsPrompt, _epeOllama._defaults.variationsPrompt, "variationsPrompt");
           advBody.appendChild(variSection);
 
@@ -5606,6 +5733,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 verFoot.textContent = "EPE — version unknown";
               }
             } catch (_e) {}
+            if (ensured && ensured.running) fillVision(ensured.visionModels || ensured.installedModels);
             const connected = (ensured && ensured.running) || await _epeOllama.checkConnection(url);
             if (connected) {
               statusDot.style.background = "#4c4";
@@ -5695,6 +5823,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             const toSave = {
               url: urlInput.value.trim() || _epeOllama._defaults.url,
               model: modelSelect.value,
+              visionModel: visionSelect.value,
             };
             // Only persist prompts if user has customized them (differ from defaults)
             if (enhanceTA.value !== _epeOllama._defaults.enhancePrompt) {
@@ -5705,6 +5834,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             }
             if (fillTA.value !== _epeOllama._defaults.fillPrompt) {
               toSave.fillPrompt = fillTA.value;
+            }
+            if (h3ImageTA.value !== _epeOllama._defaults.h3ImagePrompt) {
+              toSave.h3ImagePrompt = h3ImageTA.value;
+            }
+            if (h3RefTA.value !== _epeOllama._defaults.h3RefPrompt) {
+              toSave.h3RefPrompt = h3RefTA.value;
             }
             if (variTA.value !== _epeOllama._defaults.variationsPrompt) {
               toSave.variationsPrompt = variTA.value;
@@ -5723,6 +5858,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             enhanceTA.value = _epeOllama._defaults.enhancePrompt;
             createTA.value = _epeOllama._defaults.createPrompt;
             fillTA.value = _epeOllama._defaults.fillPrompt;
+            h3ImageTA.value = _epeOllama._defaults.h3ImagePrompt;
+            h3RefTA.value = _epeOllama._defaults.h3RefPrompt;
             variTA.value = _epeOllama._defaults.variationsPrompt;
             img2imgTA.value = _epeOllama._defaults.img2imgPrompt;
             urlInput.value = _epeOllama._defaults.url;
@@ -6276,6 +6413,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         // already detailed prompt word for word; the closing line repeats its main rule because
         // small local models weight the end of the input most. num_predict is
         // a ceiling, not a target.
+        // num_ctx: the instructions, four pictures and the answer do not fit Ollama's default of 4096.
+        const _H3_SAMPLING = { temperature: 0.6, top_p: 0.92, repeat_penalty: 1, presence_penalty: 0, num_predict: 3072, num_ctx: 16384 };
         const _AI_MODES = {
           expand: {
             promptKey: "enhancePrompt",
@@ -6299,6 +6438,17 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               "\n\nReturn only the passage.",
             options: { temperature: 0.7, top_p: 0.92, repeat_penalty: 1.05, num_predict: 1024 },
             busy: "Filling brackets", placeholder: "Filling brackets…", resultLabel: "✨ Filled Prompt",
+          },
+          // Written from the tab's H3 images. repeat and presence penalties are off:
+          // H3's format repeats its tags all the time, and qwen's own default
+          // (presence_penalty 1.5) pushes a model away from doing so.
+          h3image: {
+            promptKey: "h3ImagePrompt", h3: "i2v", options: _H3_SAMPLING,
+            busy: "Writing H3 prompt", placeholder: "Looking at the first frame…", resultLabel: "✨ H3 Image to Video Prompt",
+          },
+          h3ref: {
+            promptKey: "h3RefPrompt", h3: "ref", options: _H3_SAMPLING,
+            busy: "Writing H3 prompt", placeholder: "Looking at the reference images…", resultLabel: "✨ H3 Ref to Video Prompt",
           },
           variations: {
             promptKey: "variationsPrompt",
@@ -6347,7 +6497,21 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           // way out when Ollama was down — and, from the variations Options
           // chain, cleared the three generated cards before bailing.
           const promptText = _srcText !== null ? _srcText : textEl.value.trim();
-          if (!promptText) {
+          // The pictures of the tab the button was pressed on.
+          let h3 = null;
+          if (_mode.h3) {
+            const withFirst = _mode.h3 === "i2v" || !!_h3Opt("epe_h3_ref_first");
+            const images = _epeTabImages(_epeOwnerNode).filter(i => i.role === "first" ? withFirst : _mode.h3 === "ref");
+            const firstFrame = images.some(i => i.role === "first");
+            if (!images.length || (_mode.h3 === "i2v" && !firstFrame)) {
+              showAiError(_mode.h3 === "i2v"
+                ? "This tab has no first frame yet. Add one in the H3 tab of the right panel, then try again."
+                : "This tab has no reference images yet. Add at least one Ref image in the H3 tab of the right panel, then try again.");
+              return;
+            }
+            h3 = { images, job: { kind: _mode.h3, idea: promptText, pictures: images.length, firstFrame, seconds: _h3Seconds() } };
+          }
+          if (!promptText && !h3) {
             showAiError("Please enter some text first: a prompt to enhance, or a few keywords for Create Prompt.");
             return;
           }
@@ -6364,8 +6528,20 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             return;
           }
 
+          if (h3) {
+            const pick = await _epeOllama.pickVisionModel(settings);
+            if (pick.error) { showAiError(pick.error); return; }
+            h3.model = pick.model;
+            try {
+              h3.base64 = await Promise.all(h3.images.map(i => _epePictureBase64(i.url)));
+            } catch (_e) {
+              showAiError("An image of this tab could not be read. Look for it in the H3 tab of the right panel and add it again.");
+              return;
+            }
+            if (pick.note) _toast(pick.note);
+          }
           // Check model — only auto-detect when the user has never chosen one.
-          if (!settings.model) {
+          if (!h3 && !settings.model) {
             const models = await _epeOllama.fetchModels(settings.url);
             if (models.length > 0) {
               settings.model = models[0];
@@ -6517,13 +6693,26 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 from = before.length + part.length;
               }
               raw = text;
+            } else if (h3) {
+              // A cold start that loads a vision model and reads four pictures takes a while.
+              const extra = { model: h3.model, images: h3.base64, timeoutMs: 300000 };
+              h3.done = epeH3Finish(_epeOllama.cleanResponse(await _ask(epeH3Request(h3.job), (p) => p, extra)), h3.job);
+              if (h3.done.problems.length) {
+                // Once more, naming the mistakes; the better of the two is kept.
+                textEl.value = "";
+                textEl.placeholder = reviewLabel.textContent = "Correcting the format…";
+                const again = epeH3Finish(_epeOllama.cleanResponse(
+                  await _ask(epeH3Repair(h3.job, h3.done.problems), (p) => p, extra)), h3.job);
+                if (again.problems.length < h3.done.problems.length) h3.done = again;
+              }
+              raw = h3.done.text;
             } else {
               raw = await _ask(_mode.wrap(promptText), (p) => p);
             }
             
             if (mode !== "variations") {
-              // Already cleaned part by part; cleaning the user's own text could alter it.
-              const cleaned = mode === "fill" ? raw : _epeOllama.cleanResponse(raw);
+              // Already cleaned; for fill, cleaning the user's own text could alter it.
+              const cleaned = mode === "fill" || h3 ? raw : _epeOllama.cleanResponse(raw);
               if (!cleaned) {
                 // Restore original prompt and exit review before surfacing the error.
                 const orig = _originalPrompt;
@@ -6538,7 +6727,9 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               } else {
                 showExpandResult(cleaned, _mode.resultLabel);
                 // Otherwise a copied prompt looks like a button that did nothing.
-                if (cleaned.trim() === promptText) {
+                if (h3 && h3.done.problems.length) {
+                  _toast("Check this prompt before you use it: " + h3.done.problems[0]);
+                } else if (cleaned.trim() === promptText) {
                   _toast("The model returned your prompt unchanged. Try again, or pick another model in AI Setup.");
                 }
               }
@@ -7396,7 +7587,12 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
           if (id === "enhance") {
             // Chained expand: runAiAction will _reviewSetMode("streaming")
             // (preserves _originalPrompt because _reviewMode is "single").
-            runAiAction("expand");
+            // An H3 prompt is written again from the user's own text instead:
+            // Enhance would turn it into a picture description.
+            const _h3Mode = /^subject_definitions:/.test(textEl.value) ? "h3ref"
+              : /^integrated_multimodal_description:/m.test(textEl.value) ? "h3image" : "";
+            if (_h3Mode) runAiAction(_h3Mode, { sourceText: _originalPrompt || "" });
+            else runAiAction("expand");
           } else if (id === "variations") {
             // variations is now in-editor too. runAiAction will
             // _reviewSetMode("streaming") and preserve _originalPrompt across
@@ -13211,6 +13407,20 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               '</div>' +
               '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
               'Tip: results appear in the editor for review — keep one with <b>Use this</b>, add it to what you had with <b>Append</b>, or reject it with <b>Discard</b>, which puts your prompt back exactly as it was.' +
+              '</div>',
+          },
+          {
+            id: "h3prompts",
+            label: "H3 video prompts",
+            html:
+              '<div style="line-height:1.8;">' +
+              'Put your images into the <b>H3</b> tab and write in the editor what should happen, e.g. "she waves, then turns to the window. Slow push in." Then press one of these in the <b>Enhance</b> tab:<br>' +
+              '<b>Image to Video Prompt</b> — for H3\'s first-frame model. Uses the first frame.<br>' +
+              '<b>Ref to Video Prompt</b> — for H3\'s reference model. Uses the Ref images, numbered from left to right. Tick <b>Ref to Video also gets the first frame</b> only if your workflow sends the first frame to the reference node too.<br>' +
+              'The AI looks at the images and writes the prompt in the format of MiniMax\'s prompt guide. Put spoken words and visible writing in "double quotes"; they are kept word for word. Background music is added only if you ask for it. With an empty editor you get one simple motion.' +
+              '</div>' +
+              '<div style="margin-top:10px;padding:8px 10px;background:rgba(109,184,232,0.06);border:1px solid rgba(109,184,232,0.15);border-radius:7px;color:#8ba5be;font-size:10px;">' +
+              'Tip: this needs a model that can see images, such as qwen3.5:9b. Choose it under <b>⚙ AI Setup → Vision model</b>; your other model stays in use for everything else.' +
               '</div>',
           },
           {

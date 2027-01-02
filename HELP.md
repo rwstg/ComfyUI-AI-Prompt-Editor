@@ -5,6 +5,7 @@
 - [Quick start](#quick-start)
 - [Wireless targets](#wireless-targets)
 - [Transform](#transform)
+- [H3 video prompts](#h3-video-prompts)
 - [From media](#from-media)
 - [Instruct edit](#instruct-edit)
 - [Editor tools](#editor-tools)
@@ -36,6 +37,15 @@ These buttons are in the **Enhance** tab of the right panel.
 **Variations** — 3 alternative takes in different styles. Find it under **Options ▾** on a result, and on saved prompts.
 
 > Tip: results appear in the editor for review — keep one with **Use this**, add it to what you had with **Append**, or reject it with **Discard**, which puts your prompt back exactly as it was.
+
+## H3 video prompts
+
+Put your images into the **H3** tab and write in the editor what should happen, e.g. "she waves, then turns to the window. Slow push in." Then press one of these in the **Enhance** tab:  
+**Image to Video Prompt** — for H3's first-frame model. Uses the first frame.  
+**Ref to Video Prompt** — for H3's reference model. Uses the Ref images, numbered from left to right. Tick **Ref to Video also gets the first frame** only if your workflow sends the first frame to the reference node too.  
+The AI looks at the images and writes the prompt in the format of MiniMax's prompt guide. Put spoken words and visible writing in "double quotes"; they are kept word for word. Background music is added only if you ask for it. With an empty editor you get one simple motion.
+
+> Tip: this needs a model that can see images, such as qwen3.5:9b. Choose it under **⚙ AI Setup → Vision model**; your other model stays in use for everything else.
 
 ## From media
 

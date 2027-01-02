@@ -42,6 +42,8 @@ EPE replaces the humble prompt textbox with a complete writing environment. Writ
 
 **Instruct edit** — Type a change in plain language and the LLM rewrites the prompt around it, with coherent ripple effects: changing gender also updates pronouns, clothing and hair; changing season updates lighting, sky and environment. The result streams into a review window with the original kept alongside it — accept the edits with **Use this**, or **Discard** and nothing is lost. Chain Edits together, each one building on the result before it, and the instruction stays in the box so you can tweak a word and run it again. Every instruction applied joins a running **thread** for that prompt, which gives relative follow-ups like *"dial that back"* something to refer to. Save a chain of edits as a reusable **sequence** and run the whole set against any other prompt in one click.
 
+**MiniMax H3 video prompts** — **Image to Video Prompt** and **Ref to Video Prompt** look at the images in the tab's H3 panel and turn your text into H3's exact prompt format (vision model required).
+
 **From media** — **Image to Prompt** captions any image into a usable prompt (vision model required). **Video to Prompt** samples frames from a clip and writes an image prompt. **Extract from Image** pulls an embedded prompt (from embedded workflow) from PNG metadata.
 
 **Library** — Personal **Favorites** and **Snippets** collections, bounding **Boxes** per prompt tab for [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand), **H3** images per prompt tab for MiniMax H3 video, plus your **Instruct Edit** direction thread and saved sequences.
@@ -141,6 +143,20 @@ These buttons share one set of rules written for [MOSS-Image](https://github.com
 
 You can read and edit all of these instructions under **⚙ AI Setup → Advanced**.
 
+## MiniMax H3 video prompts
+
+Put images into the **H3** tab, write in the editor what should happen ("she waves, then turns to the window. Slow push in."), and press one of these in the **Enhance** tab:
+
+- **Image to Video Prompt** uses the first frame, for H3's FL2VA model.
+- **Ref to Video Prompt** uses the Ref images, for H3's Ref2VA model. They are `<Picture 1>`, `<Picture 2>` and so on, from left to right, empty slots skipped. Connect them to H3's reference node in the same order. If that node also gets the first frame, before the others, tick **Ref to Video also gets the first frame**.
+
+The model describes what it sees and the motion. EPE adds the fixed parts of [MiniMax's prompt format](https://huggingface.co/MiniMaxAI/MiniMax-H3/tree/main/docs) itself: the first-frame line, section names and order, task label, tag spelling and cut times. If something is still missing, it asks the model once more, then tells you what to check.
+
+- Put spoken words and visible writing in "double quotes". They are kept word for word.
+- Background music is added only if you ask for it.
+- The prompt is planned for the length set in the **H3** tab. Without one, EPE reads it from the H3 node in the workflow.
+- The model must be able to see images, for example `qwen3.5:9b`. Choose it under **AI Setup → Vision model**. Your other model stays in use for everything else.
+
 ## Collapsible layout
 
 Two dividers, two panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the wireless targets block and the right panel (Enhance, Favorites, Snippets, Boxes, H3, Replace, Instruct Edit) each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
@@ -222,6 +238,7 @@ Bugs and feature requests → [open an issue](https://github.com/pixelpainter/co
 
 ### Unreleased
 
+- **MiniMax H3 prompts from images.** Two new buttons in the **Enhance** tab, **Image to Video Prompt** and **Ref to Video Prompt**, show the tab's H3 images to a vision model and write the prompt in the format of MiniMax's prompt guide. **AI Setup** has a new **Vision model** setting for them.
 - **Character names stand out.** A name at the start of a box text is underlined in that tab's prompt, in the color of the box.
 - **Replace tab.** Swap a name in the prompt and the box texts, in the current tab or in all tabs.
 - **The left sidebar is gone.** Its buttons (Enhance, Create Prompt, Image to Prompt, Video to Prompt, Extract from Image) are now in a new **Enhance** tab in the right panel, and the editor gets the freed width. Workflows saved with the old layout open on that tab once.
