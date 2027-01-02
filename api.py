@@ -2078,7 +2078,8 @@ def _epe_popen_ollama(exe):
 
 
 async def _epe_probe_ollama(ollama_url: str):
-    """Return (running: bool, installedModels: [str]). Generous timeout so a
+    """Return (running: bool, installedModels: [str], visionModels: [str] or
+    None when this Ollama does not say what its models can do). Generous timeout so a
     cold start / model-loading server isn't misread as 'not running'."""
     try:
         async with _epe_ollama_session() as session:
@@ -2090,7 +2091,7 @@ async def _epe_probe_ollama(ollama_url: str):
                 if resp.status == 200:
                     data = await _epe_json_capped(resp)
                     if not isinstance(data, dict):
-                        return False, []
+                        return False, [], None
                     # `{"models": "none"}` iterated CHARACTERS and
                     # `{"models": ["qwen"]}` iterated STRINGS; either way
                     # `m.get` raised AttributeError into the bare `except`
@@ -2099,13 +2100,19 @@ async def _epe_probe_ollama(ollama_url: str):
                     # spent its poll loop proving the same thing 24 times.
                     # ollamaUrl is client-supplied and any private address is
                     # accepted, so this shape is not hypothetical.
-                    models = [_epe_s(_epe_d(m).get("name")) or
-                              _epe_s(_epe_d(m).get("model"))
-                              for m in _epe_l(data.get("models"))]
-                    return True, [n for n in models if n]
+                    names, sees, told = [], [], False
+                    for m in map(_epe_d, _epe_l(data.get("models"))):
+                        name = _epe_s(m.get("name")) or _epe_s(m.get("model"))
+                        if not name:
+                            continue
+                        names.append(name)
+                        told = told or "capabilities" in m
+                        if "vision" in _epe_l(m.get("capabilities")):
+                            sees.append(name)
+                    return True, names, (sees if told or not names else None)
     except Exception:
         pass
-    return False, []
+    return False, [], None
 
 
 @routes.post("/epe/ollama/check")
@@ -2115,7 +2122,7 @@ async def epe_ollama_check(request):
     Check if Ollama is running and which known models are installed. If it is
     not reachable and it lives on this machine, try to start it automatically
     (spawn `ollama serve`) and wait for it to come up.
-    Returns: { running, ollamaUrl, installedModels, knownModels, autoStart }
+    Returns: { running, ollamaUrl, installedModels, visionModels, knownModels, autoStart }
       autoStart: null | 'spawned' | 'not_on_path' | 'remote' | 'spawn_failed'
                  | 'already_starting'  (another check is mid-spawn for this URL)
     """
@@ -2154,7 +2161,7 @@ async def epe_ollama_check(request):
             finally:
                 _EPE_SPAWN_LOCK.release()
 
-        running, installed = await _epe_probe_ollama(ollama_url)
+        running, installed, vision = await _epe_probe_ollama(ollama_url)
 
         auto_start = None
         if not running:
@@ -2169,7 +2176,7 @@ async def epe_ollama_check(request):
                     await asyncio.wait_for(_inflight.wait(), timeout=18.0)
                 except asyncio.TimeoutError:
                     pass
-                running, installed = await _epe_probe_ollama(ollama_url)
+                running, installed, vision = await _epe_probe_ollama(ollama_url)
                 # The PRIMARY's outcome, if it left one. "already_starting"
                 # means "someone is spawning it, wait" — which is a lie when
                 # the primary's real answer was `not_on_path` (Ollama is not
@@ -2207,7 +2214,7 @@ async def epe_ollama_check(request):
                         _wait_until = asyncio.get_running_loop().time() + 15.0
                         while asyncio.get_running_loop().time() < _wait_until:
                             await asyncio.sleep(0.5)
-                            running, installed = await _epe_probe_ollama(ollama_url)
+                            running, installed, vision = await _epe_probe_ollama(ollama_url)
                             if running:
                                 break
                 finally:
@@ -2230,6 +2237,7 @@ async def epe_ollama_check(request):
             "running":         running,
             "ollamaUrl":       ollama_url,
             "installedModels": installed,
+            "visionModels":    vision,
             "knownModels":     _OLLAMA_KNOWN_MODELS,
             "autoStart":       auto_start,
             "epeVersion":      _epe_version,
