@@ -189,6 +189,7 @@ A first frame and up to three reference images for each prompt tab, for MiniMax 
 - Under **Send on Run to**, choose the Load Image node that gets each slot's image. This is saved with the workflow and is the same for all tabs.
 - **Run** puts the current tab's images into those nodes. A Load Image node whose slot is empty in this tab is left out of the run, together with nodes that only resize, measure or preview its image. H3 then runs without that image, if the input is optional.
 - As long as no tab has an image, the Load Image nodes are left alone. Slots without a Load Image node are skipped.
+- **Video size and length** sit above the first frame and belong to the prompt tab. Pick a shape and a size (0.98 MP at 16:9 is H3's own 1344 × 768) and type the length in seconds. **Run** gives them to every MiniMax H3 node with width, height and length, also where these are wired. H3 only makes certain lengths, so the length is rounded up to the next one: 5 s becomes 124 frames. With **Workflow** as the shape or an empty length, the H3 node keeps its own value. A new tab takes over the size and length of the current one.
 - H3 and Boxes work side by side. Each is sent only when its node is in the workflow.
 - The images are files in ComfyUI's `input/epe` folder. The workflow stores only their names, so on another ComfyUI they have to be uploaded again.
 

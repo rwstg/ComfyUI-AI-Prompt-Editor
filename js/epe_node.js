@@ -754,6 +754,91 @@ function _epeTabImages(epeNode) {
     .filter(Boolean);
 }
 
+// Video size and length per prompt tab, in properties.epe_tab_video: null or
+// { shape, mp, seconds }, each part only when it is set. A tab that sets nothing
+// leaves the H3 nodes at their own values.
+// The shapes and sizes are those of the Stagehand canvas, plus H3's own 1344 x 768
+// (0.98 MP) and a small one for quick tries.
+const _EPE_VIDEO_SHAPES = ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "21:9"];
+const _EPE_VIDEO_SIZES = [0.4, 0.98, 1, 1.5, 1.8, 2, 2.2, 2.5, 3, 4];
+function _epeReadVideo(raw, count) {
+  const src = Array.isArray(raw) ? raw : [];
+  return Array.from({ length: count }, (_u, k) => {
+    const v = src[k] && typeof src[k] === "object" ? src[k] : {}, out = {};
+    if (_EPE_VIDEO_SHAPES.includes(v.shape)) {
+      out.shape = v.shape;
+      out.mp = _EPE_VIDEO_SIZES.includes(v.mp) ? v.mp : 0.98;
+    }
+    if (typeof v.seconds === "number" && v.seconds > 0) out.seconds = Math.min(v.seconds, 149);
+    return Object.keys(out).length ? out : null;
+  });
+}
+
+// What H3 gets for those settings: { width, height, seconds, frames }, without
+// what is not set.
+function _epeVideoValues(video) {
+  const out = {};
+  if (video && video.shape) {
+    const [a, b] = video.shape.split(":").map(Number), area = video.mp * 1024 * 1024;
+    const side = (v) => Math.max(32, Math.round(v / 32) * 32);   // H3 works in steps of 32
+    out.width = side(Math.sqrt(area * a / b));
+    out.height = side(Math.sqrt(area * b / a));
+  }
+  if (video && video.seconds) {
+    // 24 frames a second, rounded up to H3's grid of 17k + 5.
+    const n = Math.max(5, Math.round(video.seconds * 24));
+    out.seconds = video.seconds;
+    out.frames = n + (((5 - n) % 17) + 17) % 17;
+  }
+  return out;
+}
+
+function _epeTabVideo(epeNode) {
+  const p = (epeNode && epeNode.properties) || {};
+  const active = parseInt(p.epe_tab_active, 10) || 0;
+  return _epeVideoValues(_epeReadVideo(p.epe_tab_video, active + 1)[active]);
+}
+
+const _EPE_H3_TYPE = /minimax_?h3/i;
+
+// Put the size and length into every H3 node of a serialized prompt that makes a
+// video: one with width, height and length. Where one of them is wired, whatever
+// the wire comes from is replaced for all its users, so a second pass that scales
+// the same width up still does.
+function _epeApplyVideo(output, video) {
+  const set = { width: video.width, height: video.height, length: video.frames };
+  const makers = Object.values(output).filter(n => _EPE_H3_TYPE.test(n.class_type || "") &&
+    n.inputs && ["width", "height", "length"].every(k => k in n.inputs));
+  for (const name of Object.keys(set)) {
+    if (set[name] === undefined) continue;
+    const replace = (from) => {
+      for (const n of Object.values(output)) for (const [k, v] of Object.entries(n.inputs || {})) {
+        if (Array.isArray(v) && v.join() === from.join()) n.inputs[k] = set[name];
+      }
+    };
+    const formula = (v) => {
+      const from = Array.isArray(v) && output[v[0]];
+      return from && /math/i.test(from.class_type || "") ? from : null;
+    };
+    // What the formulas work with now, before any of it is replaced.
+    const computed = makers.filter(n => formula(n.inputs[name]))
+      .map(n => ({ n, from: formula(n.inputs[name]), was: { ...formula(n.inputs[name]).inputs } }));
+    const old = [];
+    for (const n of makers) {
+      const v = n.inputs[name];
+      if (formula(v)) continue;
+      if (Array.isArray(v)) { old.push(v.join()); replace(v); }
+      else { if (v !== set[name]) old.push(v); n.inputs[name] = set[name]; }
+    }
+    // A formula over the old size scales the new one instead. Any other is replaced.
+    for (const { n, from, was } of computed) {
+      const over = Object.keys(was).filter(k => old.includes(Array.isArray(was[k]) ? was[k].join() : was[k]));
+      if (over.length) for (const k of over) from.inputs[k] = set[name];
+      else if (Array.isArray(n.inputs[name])) replace(n.inputs[name]);
+    }
+  }
+}
+
 // A node input's definition: { spec, required }, or null for inputs that only
 // exist on the node instance, such as the growing ref_image list.
 function _epeInputDef(type, name) {
@@ -9696,7 +9781,53 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         const _h3Pool = _h3El("div", "display:none;flex-direction:column;gap:6px;padding:6px;border:1px solid #28364a;border-radius:6px;background:#0e1319;");
         const _h3Note = _h3El("div", "color:#d8b46a;");
         const _h3Targets = _h3El("div", "display:flex;flex-direction:column;gap:5px;border-top:1px solid #1c2431;padding-top:8px;");
-        rpH3Panel.append(_h3File, _h3Slots, _h3Pool, _h3Note, _h3Targets);
+        // Size and length of the video, above the first frame.
+        const _h3Video = _h3El("div", "display:flex;flex-wrap:wrap;align-items:center;gap:5px;");
+        const _h3FieldCss = "background:#0b0f15;border:1px solid #1c2431;border-radius:3px;color:#c2cddb;font-size:10px;padding:3px 4px;font-family:inherit;";
+        const _h3Shape = _h3El("select", _h3FieldCss);
+        _h3Shape.title = "Video shape in this prompt tab. \u201cWorkflow\u201d keeps what the H3 node says.";
+        _h3Shape.add(new Option("Workflow", ""));
+        _EPE_VIDEO_SHAPES.forEach(v => _h3Shape.add(new Option(v, v)));
+        const _h3Mp = _h3El("select", _h3FieldCss);
+        _h3Mp.title = "Video size in this prompt tab";
+        _EPE_VIDEO_SIZES.forEach(v => _h3Mp.add(new Option(v + " MP", String(v))));
+        const _h3Px = _h3El("span", "white-space:nowrap;font-size:10px;");
+        const _h3SecLbl = _h3El("label", "margin-left:auto;display:flex;align-items:center;gap:3px;white-space:nowrap;");
+        const _h3Sec = _h3El("input", _h3FieldCss + "width:24px;text-align:right;");
+        _h3Sec.type = "text"; _h3Sec.inputMode = "decimal"; _h3Sec.placeholder = "\u2013"; _h3Sec.setAttribute("aria-label", "Video length in seconds");
+        _h3SecLbl.append(_h3Sec, "s");
+        _h3Video.append(_h3Shape, _h3Mp, _h3Px, _h3SecLbl);
+        const _h3VideoNote = _h3El("div", "color:#d8b46a;");
+        const _h3SetVideo = (change) => _h3Tabs().setVideo({ ..._h3Tabs().video(), ...change });
+        _h3Shape.onchange = () => _h3SetVideo({ shape: _h3Shape.value });
+        _h3Mp.onchange = () => _h3SetVideo({ mp: Number(_h3Mp.value) });
+        _h3Sec.onchange = () => {
+          const text = _h3Sec.value.trim().replace(",", ".").replace(/\s*s$/i, "");
+          // Anything that is not a length puts the old one back.
+          if (text === "" || Number(text) > 0) _h3SetVideo({ seconds: text === "" ? undefined : Number(text) });
+          else _h3ShowVideo();
+        };
+        _h3Sec.onkeydown = (e) => { if (e.key === "Enter") _h3Sec.blur(); };
+        const _h3ShowVideo = () => {
+          const video = _h3Tabs().video(), v = _epeVideoValues(video);
+          _h3Shape.value = video.shape || "";
+          _h3Mp.style.display = _h3Px.style.display = video.shape ? "" : "none";
+          _h3Mp.value = String(video.mp || 0.98);
+          _h3Px.textContent = v.width ? v.width + " \u00d7 " + v.height : "";
+          _h3Sec.value = video.seconds ? String(video.seconds) : "";
+          _h3SecLbl.title = "Video length in seconds in this prompt tab. Empty keeps what the H3 node says." +
+            (v.frames ? " Sent as " + v.frames + " frames, the next length H3 can make." : "");
+          const entries = [];
+          const root = (app.canvas?._graph_stack?.length > 0) ? app.canvas._graph_stack[0] : (app.rootGraph || app.graph);
+          try { _epeTraverseNodes(root, [], "Root", entries, false); } catch (_e) {}
+          const found = entries.some(({ node }) => _EPE_H3_TYPE.test(node.type || "") &&
+            ["width", "height", "length"].every(k => (node.widgets || []).some(w => w && w.name === k)));
+          _h3VideoNote.textContent =
+            (v.width || v.frames) && !found ? "No MiniMax H3 node in this workflow yet, so size and length are not sent."
+            : v.frames && (v.frames < 107 || v.frames > 362) ? "H3 is made for 4 to 15 seconds. Other lengths may look worse." : "";
+          _h3VideoNote.style.display = _h3VideoNote.textContent ? "" : "none";
+        };
+        rpH3Panel.append(_h3File, _h3Video, _h3VideoNote, _h3Slots, _h3Pool, _h3Note, _h3Targets);
         let _h3Picking = -1;      // the slot the list of uploaded images is open for
 
         const _h3Img = (path, fit) => {
@@ -9811,10 +9942,10 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             });
             _h3Pool.appendChild(grid);
           }
-          _h3ShowTargets();
+          _h3ShowVideo(); _h3ShowTargets();
         };
         // Nodes come and go while the panel is open; look again when it is used.
-        rpH3Panel.addEventListener("mouseenter", () => { if (!rpH3Panel.contains(document.activeElement)) _h3ShowTargets(); });
+        rpH3Panel.addEventListener("mouseenter", () => { if (!rpH3Panel.contains(document.activeElement)) { _h3ShowVideo(); _h3ShowTargets(); } });
         if (_epeOwnerNode) _epeOwnerNode._epeH3Show = _h3Show;
 
         // ── Replace ──────────────────────────────────────────────────────
@@ -11392,10 +11523,16 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
             // A stored layout is never changed in place, only replaced.
             let _boxes = _epeReadBoxes(props.epe_tab_boxes, _initTabs.length);
             const _showBoxes = () => { try { if (_epeOwnerNode && _epeOwnerNode._epeBoxesShow) _epeOwnerNode._epeBoxesShow(); } catch (_e) { console.warn("[EPE] Boxes panel:", _e); } };
-            // H3 images per tab, indexed the same way. A tab keeps ONE array for as
-            // long as it exists, so an upload that ends late still finds its tab.
-            const _readImages = (raw, count) => _epeReadImages(raw, count).map(t => t || _EPE_IMAGE_SLOTS.map(() => null));
-            let _images = _readImages(props.epe_tab_images, _initTabs.length);
+            // H3 images and video settings per tab, indexed the same way. A tab keeps
+            // ONE object for as long as it exists, so an upload that ends late still
+            // finds its tab.
+            const _readH3 = (p, count) => {
+              const images = _epeReadImages(p.epe_tab_images, count), video = _epeReadVideo(p.epe_tab_video, count);
+              return images.map((t, k) => ({ images: t || _EPE_IMAGE_SLOTS.map(() => null), video: video[k] }));
+            };
+            // A new tab starts without images, at the video size and length of the current one.
+            const _newH3 = () => ({ images: _EPE_IMAGE_SLOTS.map(() => null), video: (_h3[_active] && _h3[_active].video) || null });
+            let _h3 = _readH3(props, _initTabs.length);
             const _showH3 = () => { try { if (_epeOwnerNode && _epeOwnerNode._epeH3Show) _epeOwnerNode._epeH3Show(); } catch (_e) { console.warn("[EPE] H3 panel:", _e); } };
             const _tabLabel = (i) => _names[i] || ("Tab " + (i + 1));
             // The open rename field, as a function that closes it, or null.
@@ -11450,25 +11587,33 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               else delete _epeOwnerNode.properties.epe_tab_names;
               if (_boxes.some(Boolean)) _epeOwnerNode.properties.epe_tab_boxes = _boxes.slice();
               else delete _epeOwnerNode.properties.epe_tab_boxes;
-              if (_images.flat().some(Boolean)) _epeOwnerNode.properties.epe_tab_images = _images.map(t => t.some(Boolean) ? t.slice() : null);
+              if (_h3.some(t => t.images.some(Boolean))) _epeOwnerNode.properties.epe_tab_images = _h3.map(t => t.images.some(Boolean) ? t.images.slice() : null);
               else delete _epeOwnerNode.properties.epe_tab_images;
+              if (_h3.some(t => t.video)) _epeOwnerNode.properties.epe_tab_video = _h3.map(t => t.video);
+              else delete _epeOwnerNode.properties.epe_tab_video;
               if (_nameMarks) _nameMarks.paint();   // tab or box texts changed
             };
             // What the H3 panel works with.
             if (_epeOwnerNode) _epeOwnerNode._epeImages = {
-              get: (i = _active) => (_images[i] || _EPE_IMAGE_SLOTS.map(() => null)).slice(),
+              get: (i = _active) => _h3[i] ? _h3[i].images.slice() : _EPE_IMAGE_SLOTS.map(() => null),
               // Changes one slot of the tab that is active NOW, however much later
               // it is called. Does nothing once that tab is closed.
               setter: (slot) => {
-                const tab = _images[_active];
+                const tab = _h3[_active];
                 return (path) => {
-                  if (!_images.includes(tab)) return;
-                  tab[slot] = path;
+                  if (!_h3.includes(tab)) return;
+                  tab.images[slot] = path;
                   _persistTabs(); _showH3();
                 };
               },
               // Every image in any tab, once.
-              list: () => [...new Set(_images.flat().filter(Boolean))],
+              list: () => [...new Set(_h3.flatMap(t => t.images).filter(Boolean))],
+              video: () => _h3[_active].video || {},
+              // Replaced, never changed in place: tabs can share one.
+              setVideo: (video) => {
+                _h3[_active].video = _epeReadVideo([video], 1)[0];
+                _persistTabs(); _showH3();
+              },
             };
             // What the Boxes panel works with.
             if (_epeOwnerNode) _epeOwnerNode._epeBoxes = {
@@ -11663,7 +11808,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 _tabs.push(_txt);
                 _names.splice(_at, 0, "");
                 _boxes.splice(_at, 0, null);
-                _images.splice(_at, 0, ..._readImages([], 1));
+                _h3.splice(_at, 0, _newH3());
                 if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                 if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                 // NO _switchTo — the current tab does not change. That also
@@ -11895,7 +12040,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _tabs.push("");
                   _names.splice(_at, 0, "");
                 _boxes.splice(_at, 0, null);
-                _images.splice(_at, 0, ..._readImages([], 1));
+                _h3.splice(_at, 0, _newH3());
                   if (textEl._epeUndoRestoreTab) textEl._epeUndoRestoreTab(_at);
                   if (typeof _ieThreadsRestoreTab === "function") _ieThreadsRestoreTab(_at);
                   _switchTo(_tabs.length - 1);
@@ -11973,7 +12118,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               // before _ieThreadsDropTab and _epeUndoDropTab below, which is
               // why it is here and not beside the toast that uses it.
               _lastClosed = {
-                idx: i, text: _tabs[i], name: _names[i], boxes: _boxes[i], images: _images[i],
+                idx: i, text: _tabs[i], name: _names[i], boxes: _boxes[i], h3: _h3[i],
                 thread: (() => {
                   try {
                     return (typeof _ieThreadGet === "function")
@@ -11990,7 +12135,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               _tabs.splice(i, 1);
               _names.splice(i, 1);
               _boxes.splice(i, 1);
-              _images.splice(i, 1);
+              _h3.splice(i, 1);
               // Undo history and instruct threads are keyed by tab index,
               // so the splice has to move them too — otherwise every tab
               // above the closed one inherits its neighbour's history, and
@@ -12066,7 +12211,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                 _tabs.splice(_at, 0, _rec.text);
                 _names.splice(_at, 0, _rec.name || "");
                 _boxes.splice(_at, 0, _rec.boxes || null);
-                _images.splice(_at, 0, _rec.images);
+                _h3.splice(_at, 0, _rec.h3);
                 // The close shifted every keyed map down by one; restoring
                 // the tab shifts them back up, or every tab above it keeps
                 // its lower neighbour's undo history and instruct thread
@@ -12304,7 +12449,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _endRename(false);
                   const _fullNames = _readNames(pp.epe_tab_names, _fullTabs.length);
                   const _fullBoxes = _epeReadBoxes(pp.epe_tab_boxes, _fullTabs.length);
-                  const _fullImages = _readImages(pp.epe_tab_images, _fullTabs.length);
+                  const _fullH3 = _readH3(pp, _fullTabs.length);
                   const _rawActive = parseInt(pp.epe_tab_active, 10);
                   const _origActive = Math.max(0,
                     Math.min(Number.isFinite(_rawActive) ? _rawActive : 0, _fullTabs.length - 1));
@@ -12361,8 +12506,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                         [_fullNames[MAX - 1], _fullNames[_origActive]];
                       [_fullBoxes[_origActive], _fullBoxes[MAX - 1]] =
                         [_fullBoxes[MAX - 1], _fullBoxes[_origActive]];
-                      [_fullImages[_origActive], _fullImages[MAX - 1]] =
-                        [_fullImages[MAX - 1], _fullImages[_origActive]];
+                      [_fullH3[_origActive], _fullH3[MAX - 1]] =
+                        [_fullH3[MAX - 1], _fullH3[_origActive]];
                       // B-5: the same permutation, applied to the index-keyed
                       // thread map. Both or neither — a tab and its direction
                       // must never move apart.
@@ -12380,7 +12525,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _tabs = _fullTabs.slice(0, MAX);
                   _names = _fullNames;
                   _boxes = _fullBoxes;
-                  _images = _fullImages;
+                  _h3 = _fullH3;
                   // Parked, not dropped. Reset first: a second restore of a
                   // SMALLER workflow must not keep the previous file's tail.
                   _overflowTabs = _fullTabs.slice(MAX);
@@ -12443,7 +12588,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
                   _tabs = [pp.epe_prompt];
                   _names = [""];
                   _boxes = [null];
-                  _images = _readImages([], 1);
+                  _h3 = _readH3({}, 1);
                   _active = 0;
                   if (textEl._epeUndoUseTab) textEl._epeUndoUseTab(0);
                   textEl.value = pp.epe_prompt;
@@ -13118,7 +13263,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
               'Your saved prompts and fragments, kept in this browser.' +
               '<ul style="margin:6px 0 0;padding-left:18px;line-height:1.7;">' +
               '<li><b>Boxes</b> — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.</li>' +
-              '<li><b>H3</b> — a first frame and up to three reference images for each prompt tab, for MiniMax H3 video. <b>+</b> uploads an image (or drop a file on the slot), the disk icon picks one you already uploaded. Under <b>Send on Run to</b>, choose the Load Image node for each slot once. Run then sends the images of the current tab; a Load Image node whose slot is empty in this tab is left out of the run.</li>' +
+              '<li><b>H3</b> — a first frame and up to three reference images for each prompt tab, for MiniMax H3 video. <b>+</b> uploads an image (or drop a file on the slot), the disk icon picks one you already uploaded. Under <b>Send on Run to</b>, choose the Load Image node for each slot once. Run then sends the images of the current tab; a Load Image node whose slot is empty in this tab is left out of the run. Above the images, set the <b>video size</b> and the <b>length</b> in seconds for this tab; left alone, the values in the H3 node count.</li>' +
               '<li><b>Names</b> — when a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box.</li>' +
               '<li><b>Replace</b> — swap a name for another in the prompt and the box texts, in the current tab or in all tabs. Whole words only, upper and lower case must match.</li>' +
               '<li><b>Favorites</b> — whole prompts. Click a card to load it into the editor.</li>' +
@@ -13310,7 +13455,7 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
 
   const orig = app.graphToPrompt;
   app.graphToPrompt = function () {
-    const pendingWrites = [], pendingDrops = [];
+    const pendingWrites = [], pendingDrops = [], pendingVideo = [];
     try {
       // Prefer the explicit root graph API used by current ComfyUI, then the
       // graph supplied to graphToPrompt(). Keep the canvas-stack/app.graph
@@ -13342,6 +13487,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         } catch (e) {
           console.warn("[EPE] Sending H3 images failed:", e);
         }
+        try { pendingVideo.push(_epeTabVideo(n)); }
+        catch (e) { console.warn("[EPE] Sending the H3 video size failed:", e); }
         const targets = n.properties && n.properties.epe_wireless_targets;
         if (!Array.isArray(targets) || targets.length === 0) return;
         // Prefer the live editor text; fall back to the persisted prompt so a
@@ -13395,6 +13542,8 @@ function _epeOpenEPEStandalone(_epeOwnerNode) {
         }
         node.inputs[write.inputName] = write.text;
       }
+      // Before the drops: a size measured from an image left out is replaced here.
+      if (output) for (const video of pendingVideo) _epeApplyVideo(output, video);
       if (output && pendingDrops.length) _epeDropNodes(output, pendingDrops);
       return prompt;
     };
