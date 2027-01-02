@@ -44,7 +44,7 @@ EPE replaces the humble prompt textbox with a complete writing environment. Writ
 
 **From media** — **Image to Prompt** captions any image into a usable prompt (vision model required). **Video to Prompt** samples frames from a clip and writes an image prompt. **Extract from Image** pulls an embedded prompt (from embedded workflow) from PNG metadata.
 
-**Library** — Personal **Favorites** and **Snippets** collections, bounding **Boxes** per prompt tab for [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand), plus your **Instruct Edit** direction thread and saved sequences.
+**Library** — Personal **Favorites** and **Snippets** collections, bounding **Boxes** per prompt tab for [ComfyUI-Stagehand](https://github.com/rwstg/ComfyUI-Stagehand), **H3** images per prompt tab for MiniMax H3 video, plus your **Instruct Edit** direction thread and saved sequences.
 
 **Collapsible layout** — Fold the wireless targets block or the right panel away and the editor takes back the space. Drag any divider, or click its tab.
 
@@ -143,7 +143,7 @@ You can read and edit all of these instructions under **⚙ AI Setup → Advance
 
 ## Collapsible layout
 
-Two dividers, two panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the wireless targets block and the right panel (Enhance, Favorites, Snippets, Boxes, Replace, Instruct Edit) each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
+Two dividers, two panels. Drag one to resize, or click its pull-tab to fold that panel away entirely — the wireless targets block and the right panel (Enhance, Favorites, Snippets, Boxes, H3, Replace, Instruct Edit) each collapse on their own, and the editor takes back every pixel they give up. Panels keep their place when you switch away and come back.
 
 <div align="center">
 <img src="assets/layout.gif" alt="Collapsible layout: fold the panels away and the editor takes the space" width="840">
@@ -180,6 +180,18 @@ Bounding boxes for each prompt tab, for image models that place people, objects 
 - With several Stagehand nodes, the one whose Scene field is a wireless target gets the boxes.
 - Drag the panel's left edge, or widen the node, for a larger canvas.
 - When a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box. Words like "A" or "The" do not count as names.
+
+### H3
+
+A first frame and up to three reference images for each prompt tab, for MiniMax H3 video.
+
+- **+** uploads an image into the slot; you can also drop a file on it. The disk icon picks an image you already uploaded to any tab. Point at a filled slot to replace or remove its image.
+- Under **Send on Run to**, choose the Load Image node that gets each slot's image. This is saved with the workflow and is the same for all tabs.
+- **Run** puts the current tab's images into those nodes. A Load Image node whose slot is empty in this tab is left out of the run, together with nodes that only resize, measure or preview its image. H3 then runs without that image, if the input is optional.
+- As long as no tab has an image, the Load Image nodes are left alone. Slots without a Load Image node are skipped.
+- **Video size and length** sit above the first frame and belong to the prompt tab. Pick a shape and a size (0.98 MP at 16:9 is H3's own 1344 × 768) and type the length in seconds. **Run** gives them to every MiniMax H3 node with width, height and length, also where these are wired. H3 only makes certain lengths, so the length is rounded up to the next one: 5 s becomes 124 frames. With **Workflow** as the shape or an empty length, the H3 node keeps its own value. A new tab takes over the size and length of the current one.
+- H3 and Boxes work side by side. Each is sent only when its node is in the workflow.
+- The images are files in ComfyUI's `input/epe` folder. The workflow stores only their names, so on another ComfyUI they have to be uploaded again.
 
 ### Replace
 

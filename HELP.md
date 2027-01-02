@@ -67,6 +67,7 @@ Also in the **Enhance** tab of the right panel.
 
 Your saved prompts and fragments, kept in this browser.
 - **Boxes** — bounding boxes for each prompt tab, with their own texts and LoRAs. Needs ComfyUI-Stagehand. Run sends the boxes and picture size of the current tab to the Stagehand node; its other settings stay as they are. Widen the panel for a larger canvas.
+- **H3** — a first frame and up to three reference images for each prompt tab, for MiniMax H3 video. **+** uploads an image (or drop a file on the slot), the disk icon picks one you already uploaded. Under **Send on Run to**, choose the Load Image node for each slot once. Run then sends the images of the current tab; a Load Image node whose slot is empty in this tab is left out of the run. Above the images, set the **video size** and the **length** in seconds for this tab; left alone, the values in the H3 node count.
 - **Names** — when a box text starts with a capitalized word, such as "Paul, a carpenter", that name is underlined in the prompt of the same tab, in the color of the box.
 - **Replace** — swap a name for another in the prompt and the box texts, in the current tab or in all tabs. Whole words only, upper and lower case must match.
 - **Favorites** — whole prompts. Click a card to load it into the editor.
